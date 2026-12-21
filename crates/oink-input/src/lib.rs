@@ -44,6 +44,7 @@ mod ordinary_motion;
 mod park_commit;
 pub mod pointer_capture;
 pub mod pointer_transition;
+pub mod ptp;
 #[cfg(any(windows, all(test, debug_assertions)))]
 #[cfg_attr(not(windows), allow(dead_code))]
 mod quicker_compat;

@@ -684,6 +684,8 @@ pub struct Router {
     contacts_received: Option<(DeviceId, u32)>,
     contacts_observed: bool,
     contacts_healthy: bool,
+    /// Windows-origin contact frames converted for a Mac receiver.
+    mac_contacts: HashMap<DeviceId, crate::contact_mac::Session>,
 
     // ---- 跨设备拖放 ----
     dnd: dnd::Dnd,
@@ -828,6 +830,7 @@ impl Router {
             contacts_received: None,
             contacts_observed: false,
             contacts_healthy: false,
+            mac_contacts: HashMap::new(),
             dnd: dnd::Dnd::default(),
             local_click: Default::default(),
             peers: BTreeMap::new(),
@@ -3236,6 +3239,12 @@ impl Router {
                     return;
                 }
                 if source == SourceKind::Touchpad
+                    && self.cfg.os == Os::MacOS
+                    && self.mac_contacts.get(&origin).is_some_and(|s| s.active())
+                {
+                    return;
+                }
+                if source == SourceKind::Touchpad
                     && !self.filter_multifinger(origin, contacts::MultiEvent::Scroll(phase))
                 {
                     return;
@@ -3929,6 +3938,7 @@ impl Router {
         if self.contacts_received.is_some_and(|(peer, _)| peer == origin) {
             self.cancel_received_contacts();
         }
+        self.cancel_mac_contacts(Some(origin));
         let volume: Vec<_> = self
             .volume_targets
             .keys()
