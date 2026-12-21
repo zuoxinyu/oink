@@ -1,0 +1,12 @@
+[package]
+name = "oink-native"
+version = "0.4.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+nsh-core = "0.10.1"
+nsh-base = { version = "0.10.1", default-features = false }
+serde_json = "1"
