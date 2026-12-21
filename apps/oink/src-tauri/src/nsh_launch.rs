@@ -14,7 +14,26 @@ pub fn run() {
     }
 }
 
+fn start_backend() {
+    let data_dir = oink_foundation::paths::data_dir();
+    let remote = oink_agent::remote::RemoteApi::new(data_dir);
+    #[cfg(windows)]
+    {
+        let exe = std::env::current_exe().unwrap_or_default();
+        if let Err(error) = crate::service::start_once(&remote, &exe) {
+            eprintln!("后台启动失败：{error}");
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        if let Err(error) = remote.hello() {
+            eprintln!("后台启动失败：{error}");
+        }
+    }
+}
+
 fn launch() -> Result<i32, String> {
+    start_backend();
     let ui = ui_executable()?;
     let mut command = if ui.extension().and_then(|ext| ext.to_str()) == Some("cmd") {
         let mut command = Command::new("cmd");

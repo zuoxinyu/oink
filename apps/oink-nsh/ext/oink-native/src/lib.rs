@@ -55,7 +55,7 @@ fn start_now() -> Result<String, String> {
         let detail = String::from_utf8_lossy(&status.stderr);
         let stdout = String::from_utf8_lossy(&status.stdout);
         let _ = (stdout, detail);
-        return Err("服务尚未启动，请退出 Oink 后重新打开。".into());
+        return Err("Cannot reach the Oink backend".into());
     }
     watch_events(&agent);
     serde_json::to_string(&serde_json::json!({
