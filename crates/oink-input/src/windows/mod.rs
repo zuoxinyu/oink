@@ -24,6 +24,7 @@ mod loop_timer;
 mod mouse_keys;
 mod pointer_capture;
 pub(crate) mod profile;
+mod ptp_hid;
 pub mod raw_capture;
 mod rawinput;
 mod resume_hotkey;

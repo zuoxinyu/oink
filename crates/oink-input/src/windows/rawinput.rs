@@ -1,9 +1,9 @@
 //! Raw Input：区分精确式触摸板与鼠标，并为钩子看门狗提供「设备确实有输入」的旁证。
 //!
 //! 注册（都用 `RIDEV_INPUTSINK`，窗口不在前台也能收到）：
-//! - 精确式触摸板的数字化仪集合（HID Usage Page 0x0D / Usage 0x05）：用 `HidP_GetUsageValue` 读报告里的
-//!   Contact Count（0x0D/0x54）。最近 [`TOUCH_WINDOW`] 内有 ≥ 1 个触点的报告，就把同期的指针/滚轮事件标为
-//!   `SourceKind::Touchpad`。
+//! - 精确式触摸板的数字化仪集合（HID Usage Page 0x0D / Usage 0x05）：读 Contact Count，并把每个触点的
+//!   Contact ID、Tip、X、Y 组装成 [`Sample`]，供路由发送 `TouchpadContacts`。最近 [`TOUCH_WINDOW`] 内有
+//!   ≥ 1 个触点的报告，就把同期的指针/滚轮事件标为 `SourceKind::Touchpad`。
 //! - 鼠标（0x01/0x02）：记录时间，供鼠标钩子看门狗使用。不注册键盘，也没有键盘钩子看门狗（原因见 [`register`]）。
 //!
 //! **注册会被同一进程里的其他代码覆盖**：Raw Input 按进程、按用途（Usage Page/Usage）只有一个目标窗口，后注册
@@ -33,6 +33,11 @@ use windows::Win32::UI::Input::{
     RegisterRawInputDevices,
 };
 use windows::Win32::UI::WindowsAndMessaging::GetMessageTime;
+
+use oink_foundation::contacts::Sample;
+
+use super::ptp_hid::Layout;
+use crate::ptp::{Assembler, device_id};
 
 /// 触摸板「有手指」的判定窗口。
 pub(crate) const TOUCH_WINDOW: Duration = Duration::from_millis(100);
@@ -107,12 +112,26 @@ pub(crate) fn unregister() {
     }
 }
 
+const MAX_SAMPLES: usize = 8;
+
+#[derive(Debug)]
+struct Pad {
+    preparsed: Option<Vec<u64>>,
+    layout: Option<Layout>,
+    assembler: Option<Assembler>,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct RawTracker {
-    /// 每个触摸板设备的 preparsed data（读取失败为 None）。
-    preparsed: HashMap<isize, Option<Vec<u64>>>,
+    /// 每个触摸板设备的 preparsed data、触点布局和帧组装状态。
+    pads: HashMap<isize, Pad>,
     buf: Vec<u64>,
     pub motion: Option<(f64, f64)>,
+    samples: [Sample; MAX_SAMPLES],
+    sample_len: usize,
+    /// 最近一次成功组装的触点样本。
+    last_sample: Option<Instant>,
+    last_sample_len: u8,
     /// 最近一次「有触点」的触摸板报告。
     pub last_touch: Option<Instant>,
     pub last_contacts: u32,
@@ -132,6 +151,35 @@ impl RawTracker {
     pub(crate) fn touch_active(&self, now: Instant) -> bool {
         self.last_touch
             .is_some_and(|t| now.saturating_duration_since(t) < TOUCH_WINDOW)
+    }
+
+    /// Contact frames are being assembled, so PTP wheel duplicates can be dropped.
+    pub(crate) fn contacts_streaming(&self, now: Instant) -> bool {
+        self.last_sample
+            .is_some_and(|t| now.saturating_duration_since(t) < TOUCH_WINDOW)
+    }
+
+    pub(crate) fn multifinger_active(&self, now: Instant) -> bool {
+        self.contacts_streaming(now) && self.last_sample_len >= 2
+    }
+
+    pub(crate) fn take_samples(&mut self) -> ([Sample; MAX_SAMPLES], usize) {
+        let len = self.sample_len;
+        self.sample_len = 0;
+        (self.samples, len)
+    }
+
+    fn push_sample(&mut self, sample: Sample, now: Instant) {
+        if self.sample_len < MAX_SAMPLES {
+            self.samples[self.sample_len] = sample;
+            self.sample_len += 1;
+        }
+        self.last_sample = Some(now);
+        self.last_sample_len = sample.len;
+        if sample.len > 0 {
+            self.last_touch = Some(now);
+            self.last_contacts = u32::from(sample.len);
+        }
     }
 
     pub(crate) fn on_input(&mut self, lparam: LPARAM, now: Instant, clipped: bool, _remote: bool) {
@@ -191,15 +239,25 @@ impl RawTracker {
             if data_off + each * count > size as usize {
                 return;
             }
-            let reports = std::slice::from_raw_parts(std::ptr::addr_of!(hid.bRawData).cast::<u8>(), each * count);
+            let reports =
+                std::slice::from_raw_parts_mut(std::ptr::addr_of!(hid.bRawData).cast::<u8>().cast_mut(), each * count);
             let device = raw.header.hDevice;
-            let Some(pp) = self.preparsed_for(device) else {
+            self.ensure_pad(device);
+            let key = device.0 as isize;
+            let Some(pad) = self.pads.get(&key) else {
+                self.last_touch = Some(now);
+                return;
+            };
+            let Some(pp) = pad.preparsed.as_ref() else {
                 // 读不到 preparsed data：只要有报告就算有手指
                 self.last_touch = Some(now);
                 return;
             };
+            let preparsed = PHIDP_PREPARSED_DATA(pp.as_ptr() as isize);
+            let layout_ready = pad.layout.is_some() && pad.assembler.is_some();
             let mut touched = None;
-            for report in reports.chunks_exact(each.max(1)) {
+            let time_us = super::hook::time_us(now);
+            for report in reports.chunks_exact_mut(each.max(1)) {
                 let mut contacts = 0u32;
                 let st = HidP_GetUsageValue(
                     HidP_Input,
@@ -207,11 +265,24 @@ impl RawTracker {
                     None,
                     USAGE_CONTACT_COUNT,
                     &mut contacts,
-                    PHIDP_PREPARSED_DATA(pp.as_ptr() as isize),
+                    preparsed,
                     report,
                 );
                 if st == HIDP_STATUS_SUCCESS && contacts > 0 {
                     touched = Some(contacts);
+                }
+                if !layout_ready {
+                    continue;
+                }
+                let pad = self.pads.get_mut(&key).expect("pad");
+                let (Some(layout), Some(assembler)) = (pad.layout.as_ref(), pad.assembler.as_mut()) else {
+                    continue;
+                };
+                let Some(decoded) = layout.decode(preparsed, report) else {
+                    continue;
+                };
+                if let Some(sample) = assembler.push(&decoded, time_us) {
+                    self.push_sample(sample, now);
                 }
             }
             if let Some(contacts) = touched {
@@ -221,28 +292,43 @@ impl RawTracker {
         }
     }
 
-    fn preparsed_for(&mut self, device: HANDLE) -> Option<&Vec<u64>> {
-        self.preparsed
-            .entry(device.0 as isize)
-            .or_insert_with(|| {
-                let mut size = 0u32;
-                // SAFETY: 第一次取大小，第二次按大小分配。
-                unsafe {
-                    GetRawInputDeviceInfoW(Some(device), RIDI_PREPARSEDDATA, None, &mut size);
-                    if size == 0 {
-                        return None;
-                    }
-                    let mut v = vec![0u64; (size as usize).div_ceil(8)];
-                    let r = GetRawInputDeviceInfoW(
-                        Some(device),
-                        RIDI_PREPARSEDDATA,
-                        Some(v.as_mut_ptr().cast()),
-                        &mut size,
-                    );
-                    (r != u32::MAX).then_some(v)
-                }
-            })
-            .as_ref()
+    fn ensure_pad(&mut self, device: HANDLE) {
+        let key = device.0 as isize;
+        if self.pads.contains_key(&key) {
+            return;
+        }
+        let preparsed = read_preparsed(device);
+        let mut layout = None;
+        let mut assembler = None;
+        if let Some(bytes) = preparsed.as_ref() {
+            let parsed = PHIDP_PREPARSED_DATA(bytes.as_ptr() as isize);
+            if let Some(found) = Layout::discover(parsed) {
+                assembler = Some(Assembler::new(device_id(key), found.surface));
+                layout = Some(found);
+            }
+        }
+        self.pads.insert(
+            key,
+            Pad {
+                preparsed,
+                layout,
+                assembler,
+            },
+        );
+    }
+}
+
+fn read_preparsed(device: HANDLE) -> Option<Vec<u64>> {
+    let mut size = 0u32;
+    // SAFETY: 第一次取大小，第二次按大小分配。
+    unsafe {
+        GetRawInputDeviceInfoW(Some(device), RIDI_PREPARSEDDATA, None, &mut size);
+        if size == 0 {
+            return None;
+        }
+        let mut v = vec![0u64; (size as usize).div_ceil(8)];
+        let r = GetRawInputDeviceInfoW(Some(device), RIDI_PREPARSEDDATA, Some(v.as_mut_ptr().cast()), &mut size);
+        (r != u32::MAX).then_some(v)
     }
 }
 

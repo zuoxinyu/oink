@@ -11,6 +11,7 @@
 
 pub mod circle;
 pub mod config;
+pub mod contact_mac;
 pub mod contacts;
 pub mod control;
 pub mod damping;

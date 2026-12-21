@@ -1129,22 +1129,30 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     st.raw_capture.allows_move(),
                     matches!(st.mode, CaptureMode::Remote { .. }),
                 );
-                st.raw.motion.take().map(|(dx, dy)| {
-                    (
-                        st.handler.clone(),
-                        CapturedEvent {
-                            physical: true,
-                            event: InputEvent::RawPointerDelta { dx, dy },
-                            source: SourceKind::Mouse,
-                            time_us: time_us(now),
-                            cursor: None,
-                        },
-                    )
-                })
+                let motion = st.raw.motion.take();
+                let (samples, sample_len) = st.raw.take_samples();
+                Some((st.handler.clone(), motion, samples, sample_len, time_us(now)))
             })
             .flatten();
-            if let Some((handler, ev)) = report {
-                handler(&ev);
+            if let Some((handler, motion, samples, sample_len, stamp)) = report {
+                if let Some((dx, dy)) = motion {
+                    handler(&CapturedEvent {
+                        physical: true,
+                        event: InputEvent::RawPointerDelta { dx, dy },
+                        source: SourceKind::Mouse,
+                        time_us: stamp,
+                        cursor: None,
+                    });
+                }
+                for sample in samples.iter().take(sample_len) {
+                    handler(&CapturedEvent {
+                        physical: sample.len != 0,
+                        event: InputEvent::TouchpadSample(*sample),
+                        source: SourceKind::Touchpad,
+                        time_us: sample.time_us,
+                        cursor: None,
+                    });
+                }
             }
             // SAFETY: 文档要求 WM_INPUT 交给 DefWindowProc 做清理。
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
@@ -1962,6 +1970,15 @@ impl State {
             self.watch_after_restore(info);
         }
         let remote = matches!(self.mode, CaptureMode::Remote { .. });
+        // Contact frames already carry the pan. Forwarding the PTP wheel as well
+        // would scroll twice on a receiver that converts those contacts.
+        if remote
+            && matches!(msg, WM_MOUSEWHEEL | WM_MOUSEHWHEEL)
+            && self.raw.contacts_streaming(now)
+            && external::mouse_origin(info) != crate::windows_external_input::Origin::External
+        {
+            return Prepared::Swallow;
+        }
         // Swallowing here also suppresses WM_INPUT. Raw game capture instead
         // confines the pointer under our cursor-cover window and allows only
         // physical MOVE. External synthetic input was classified before this path;
@@ -2075,6 +2092,11 @@ impl State {
             return Prepared::Pass;
         }
         let remote = matches!(self.mode, CaptureMode::Remote { .. });
+        // Three- and four-finger PTP gestures can synthesize shortcut keys.
+        // Those keys would otherwise be forwarded beside the contact stream.
+        if remote && info.flags.0 & LLKHF_INJECTED.0 != 0 && self.raw.multifinger_active(now) {
+            return Prepared::Swallow;
+        }
         let pressed = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
         let Some(sc) = keyboard_scancode(info) else {
             // Fake Shift must not change routing/held state, even under the
