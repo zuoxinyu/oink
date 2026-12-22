@@ -4,11 +4,11 @@
   "version": "0.4.0",
   "build": 1,
   "icon": "icon.png",
-  "singleInstance": true,
+  "singleInstance": false,
   "window": {
     "title": "Oink",
-    "defaultSize": { "width": 1180, "height": 760 },
-    "minSize": { "width": 860, "height": 560 },
+    "defaultSize": { "width": 1088, "height": 728 },
+    "minSize": { "width": 868, "height": 608 },
     "titleBar": { "style": "hidden", "height": 48 }
   },
   "dependencies": {

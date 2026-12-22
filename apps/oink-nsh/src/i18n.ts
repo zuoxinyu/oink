@@ -35,9 +35,13 @@ function fill(text: string, args: Array<string | number>) {
   return text.replace(/\{(\d+)\}/g, (_, index) => String(args[Number(index)] ?? ""));
 }
 
+function sourceText(key: string) {
+  return key.replace(/^[a-z][a-z-]*\|/, "");
+}
+
 export function tr(key: string, ...args: Array<string | number>): string {
   const lang = language();
-  if (lang === "zh-Hans") return fill(key, args);
+  if (lang === "zh-Hans") return fill(sourceText(key), args);
   const entry = catalogs[lang]?.[key];
   if (typeof entry === "string") return fill(entry, args);
   if (entry && typeof entry === "object" && "other" in entry) {
@@ -47,5 +51,5 @@ export function tr(key: string, ...args: Array<string | number>): string {
   }
   const fallback = catalogs.en?.[key];
   if (typeof fallback === "string") return fill(fallback, args);
-  return fill(key, args);
+  return fill(sourceText(key), args);
 }

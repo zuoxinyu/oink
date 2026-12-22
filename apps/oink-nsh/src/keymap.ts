@@ -25,13 +25,21 @@ export interface InputTransform {
 
 const keyCode = (key: string) => usage[key] ?? Number(key.replace(/^hid:/, ""));
 
+/** Windows-host tables from original `feelMap` / `presetMap`. */
 export function feelMap(target: KeyTarget, feel: Exclude<KeyPreset, "custom">): Record<string, string> {
-  if (target === "macos") {
-    if (feel === "mac") return { ctrl: "win", win: "control", alt: "option", shift: "shift", caps: "caps" };
-    return { ctrl: "control", win: "option", alt: "command", shift: "shift", caps: "caps" };
+  if (feel !== "android" && target === "macos") {
+    return feel === "win"
+      ? { ctrl: "command", win: "control", alt: "option", shift: "shift", caps: "caps" }
+      : { ctrl: "control", win: "option", alt: "command", shift: "shift", caps: "caps" };
   }
-  if (feel === "win") return { ctrl: "command", win: "control", alt: "option", shift: "shift", caps: "caps" };
-  return { ctrl: "ctrl", win: "win", alt: "alt", shift: "shift", caps: "caps" };
+  const keys = target === "macos" ? { ctrl: "control", win: "command", alt: "option" } : { ctrl: "ctrl", win: "win", alt: "alt" };
+  return { ...keys, shift: "shift", caps: "caps" };
+}
+
+export function feelChoices(target: KeyTarget): KeyPreset[] {
+  const local: KeyPreset = "win";
+  const dest: KeyPreset = target === "macos" ? "mac" : target === "windows" ? "win" : "android";
+  return [...new Set<KeyPreset>([local, dest]), "custom"];
 }
 
 export function readPreset(transform: InputTransform | null, target: KeyTarget): KeyPreset {
