@@ -3,7 +3,7 @@ run-name: ${{ inputs.reserve_only && format('Oink build reservation {0}', inputs
 on:
   pull_request:
   push:
-    branches: [main, '0.4']
+    branches: [main, next]
   workflow_dispatch:
     inputs:
       reserve_only:
@@ -20,7 +20,7 @@ concurrency:
   cancel-in-progress: true
 env:
   # Branch builds compile products without invoking the full test/policy suite.
-  BUILD_ONLY: ${{ github.ref == 'refs/heads/0.4' || github.base_ref == '0.4' }}
+  BUILD_ONLY: ${{ github.ref == 'refs/heads/next' || github.base_ref == 'next' }}
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: '0'
   PYTHONUTF8: '1'
@@ -30,7 +30,7 @@ env:
   CMAKE_POLICY_VERSION_MINIMUM: '3.5'
 jobs:
   platforms:
-    if: github.ref != 'refs/heads/0.4' && !inputs.reserve_only
+    if: github.ref != 'refs/heads/next' && !inputs.reserve_only
     strategy:
       fail-fast: false
       matrix:
@@ -81,6 +81,9 @@ jobs:
             ~/.cargo/bin/cargo-about*
             ~/.cargo/bin/cargo-deny*
           key: policy-tools-${{ runner.os }}-${{ runner.arch }}-rust1.99.0-about0.9.2-deny0.20.2
+      - uses: native-shell/setup-nsh@1c198b17b9d7af36855917cf8c1934652c70e54c # v1
+        with:
+          version: '0.10.1'
       - name: Assert product architecture and pin npm
         shell: bash
         run: |
@@ -144,9 +147,63 @@ jobs:
           if ! cargo deny --version 2>/dev/null | grep -q '0.20.2$'; then cargo install cargo-deny --version 0.20.2 --locked; fi
           cargo deny check
 
+  nsh-package:
+    if: ${{ (github.event_name == 'pull_request' || github.ref == 'refs/heads/next') && !inputs.reserve_only }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: macos
+            arch: arm64
+            rust_target: aarch64-apple-darwin
+            blocking: true
+          - os: macos-15-intel
+            target: macos
+            arch: x86_64
+            rust_target: x86_64-apple-darwin
+            blocking: false
+          - os: windows-2022
+            target: windows
+            arch: x64
+            rust_target: x86_64-pc-windows-msvc
+            blocking: true
+    runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ !matrix.blocking }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f
+        with:
+          toolchain: '1.99.0'
+          targets: ${{ matrix.rust_target }}
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          key: nsh-${{ matrix.target }}-${{ matrix.arch }}
+          workspaces: |
+            apps/oink-nsh/ext/oink-native -> apps/oink-nsh/target
+      - uses: native-shell/setup-nsh@1c198b17b9d7af36855917cf8c1934652c70e54c # v1
+        with:
+          version: '0.10.1'
+      - name: Check and package oink-nsh
+        working-directory: apps/oink-nsh
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == macOS ]]; then test "$(uname -m)" = "${{ matrix.arch }}"; fi
+          if [[ "$RUNNER_OS" == Windows ]]; then test "$PROCESSOR_ARCHITECTURE" = AMD64; fi
+          nsh check
+          args=(--target "${{ matrix.target }}")
+          if [[ "${{ matrix.target }}" == macos ]]; then args+=(--arch "${{ matrix.arch }}"); fi
+          nsh package "${args[@]}"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: oink-nsh-${{ matrix.target }}-${{ matrix.arch }}
+          path: apps/oink-nsh/.nsh/out/*
+          if-no-files-found: error
+
   android:
     needs: beta-plan
-    if: github.ref == 'refs/heads/0.4' && !inputs.reserve_only
+    if: github.ref == 'refs/heads/next' && !inputs.reserve_only
     strategy:
       fail-fast: false
       matrix:
@@ -221,7 +278,7 @@ jobs:
           if-no-files-found: error
 
   beta-plan:
-    if: github.repository == 'oinkvm/oink' && github.ref == 'refs/heads/0.4'
+    if: github.repository == 'oinkvm/oink' && github.ref == 'refs/heads/next'
     runs-on: ubuntu-24.04
     outputs:
       sequence: ${{ steps.plan.outputs.sequence }}
@@ -244,7 +301,7 @@ jobs:
 
   desktop-packages:
     needs: beta-plan
-    if: github.repository == 'oinkvm/oink' && github.ref == 'refs/heads/0.4' && !inputs.reserve_only
+    if: github.repository == 'oinkvm/oink' && github.ref == 'refs/heads/next' && !inputs.reserve_only
     strategy:
       fail-fast: false
       matrix:
@@ -304,6 +361,9 @@ jobs:
             ~/.cargo/bin/cargo-about*
             ${{ runner.temp }}/package-tools
           key: release-tools-${{ runner.os }}-${{ runner.arch }}-rust1.99.0-about0.9.2-wix5.0.2-sparkle2.9.6
+      - uses: native-shell/setup-nsh@1c198b17b9d7af36855917cf8c1934652c70e54c # v1
+        with:
+          version: '0.10.1'
       - name: Pin build tools and check formatting
         shell: bash
         run: |
@@ -353,7 +413,7 @@ jobs:
 
   beta-draft:
     needs: [beta-plan, desktop-packages, android]
-    if: ${{ !cancelled() && github.repository == 'oinkvm/oink' && github.ref == 'refs/heads/0.4' && !inputs.reserve_only && needs.beta-plan.result == 'success' && needs.desktop-packages.result == 'success' }}
+    if: ${{ !cancelled() && github.repository == 'oinkvm/oink' && github.ref == 'refs/heads/next' && !inputs.reserve_only && needs.beta-plan.result == 'success' && needs.desktop-packages.result == 'success' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
