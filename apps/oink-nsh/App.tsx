@@ -1,6 +1,6 @@
 import { effect, Image, mount, Scroll, signal, Text, View } from "nsh";
 import { Button, Input, Menu, MenuItem, MenuSeparator, Switch, TitleBar, ToastStack, Tooltip } from "nsh/base";
-import { Application, currentWindow, Tray, Window } from "nsh/desktop";
+import { Application, currentWindow, Tray, Window, type WindowRef } from "nsh/desktop";
 import { Oink } from "oink-native";
 import kofiIcon from "./kofi.svg";
 import wechatIcon from "./wechat.svg";
@@ -29,6 +29,9 @@ import {
 } from "./src/state";
 import { ACCENT_SWATCHES, motionScale, palette, switchStyles } from "./src/theme";
 import { dismissNewestToast, dismissToast, toasts } from "./src/toast";
+import { buildTrayMenu } from "./src/tray";
+
+let mainWin: WindowRef | null = null;
 
 type Nav = "devices" | "add" | "settings";
 
@@ -774,6 +777,7 @@ function App() {
   language();
   const p = palette();
   const win = currentWindow();
+  mainWin = win;
   const matchedNav = searchSettingsSections(query());
   const hasUpgrade = update()?.phase === "available" || update()?.phase === "ready_to_install";
   const upgradeNudge = createUpgradeNudge();
@@ -816,12 +820,11 @@ function App() {
     }
     Tray.set({
       tooltip: "Oink",
-      onClick: () => win.show(),
-      menu: [
-        { label: tr("关于 Oink"), onSelect: () => { about.set(true); win.show(); } },
-        { label: tr("打开 Oink"), onSelect: () => win.show() },
-        { label: tr("退出"), onSelect: () => Application.quit() },
-      ],
+      menu: buildTrayMenu(cards(), {
+        onShow: () => win.show(),
+        onAbout: () => { about.set(true); win.show(); },
+        onQuit: () => Application.quit(),
+      }),
     });
   });
 
@@ -943,7 +946,7 @@ function App() {
                 danger
                 label={tr("关闭")}
                 windowControl="close"
-                onPress={() => currentWindow().hide()}
+                onPress={() => win.hide()}
               />
             </View>
           </View>
@@ -1264,7 +1267,7 @@ mount(() => (
       closeOnPress={false}
       shadow
       onModeChange={(event) => { animateLayoutSpring("soft"); maximized.set(event.mode === "maximized"); }}
-      onClosePress={() => currentWindow().hide()}
+      onClosePress={() => mainWin?.hide()}
     >
       <App />
     </Window>

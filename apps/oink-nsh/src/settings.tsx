@@ -1597,7 +1597,7 @@ export function SettingsPage(props: { query: string; section?: string; onAbout: 
                   <View
                     class="w-full gap-1.5"
                     style={{
-                      maskImage: "linear-gradient(to right, #000 calc(100% - 72px), transparent calc(100% - 8px))",
+                      maskImage: "linear-gradient(to right, #000 84%, transparent 99%)",
                     }}
                   >
                     {[

@@ -48,7 +48,7 @@ export interface Card {
   };
   status: null | {
     accessibilityGranted?: boolean | null;
-    cursor?: { icon?: string; lockedDevice?: string | null };
+    cursor?: { icon?: string; lockedDevice?: string | null; context?: string };
     screen: { configuredMode?: string; icon?: string; action: CardAction; fault?: { code?: string; problem?: { code?: string } | null } | null };
     mouse: { configuredMode?: string; icon?: string; action: CardAction; fault?: { code?: string; problem?: { code?: string } | null } | null };
     keyboard: { configuredMode?: string; icon?: string; disabled?: boolean; action: CardAction; fault?: { code?: string; problem?: { code?: string } | null } | null };
@@ -56,6 +56,7 @@ export interface Card {
     speaker: {
       configuredMode?: string | null;
       icon?: string;
+      forwardingEnabled?: boolean | null;
       activity?: string;
       receiverDevice?: string | null;
       action: CardAction;
