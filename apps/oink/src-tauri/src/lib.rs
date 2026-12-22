@@ -1,4 +1,5 @@
-//! The UI is an IPC client; the backend owns all sharing and native overlays.
+//! The product window is the NSH app in apps/oink-nsh. This crate still starts
+//! the service roles, then opens that window.
 #[cfg(any(target_os = "macos", windows))]
 mod app_icon;
 pub mod boot;
@@ -62,7 +63,9 @@ mod app;
 #[cfg(any(target_os = "macos", windows))]
 mod live_views;
 #[cfg(any(target_os = "macos", windows))]
-pub use app::run;
+mod nsh_launch;
+#[cfg(any(target_os = "macos", windows))]
+pub use nsh_launch::run;
 
 #[cfg(test)]
 mod tests {
