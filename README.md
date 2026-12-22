@@ -41,7 +41,7 @@ No. Oink is a project started completely from scratch. It uses its own peer-to-p
 No. Oink uses a peer-to-peer design: the keyboard and mouse connected to any device can control the other devices.
 
 **Can I share trackpad gestures?**\
-Yes, but trackpads on Windows have not been tested.
+Yes. A Windows Precision Touchpad captures contacts and sends them. A Windows receiver injects those contacts. A Mac receiver turns two-finger scroll, pinch, and three-finger swipes into scroll and system gestures.
 
 **Does it support clipboard sharing and drag and drop across operating systems?**\
 Yes. The clipboard is synced across devices automatically, and you can drag text, images and files directly from one device to another — even straight into apps such as Chrome.

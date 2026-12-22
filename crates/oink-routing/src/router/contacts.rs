@@ -260,8 +260,68 @@ impl Router {
             self.out
                 .push(Output::Inject(InjectEvent::TouchpadContacts(Frame::cancel(device))));
         }
+        self.cancel_mac_contacts(None);
+    }
+    fn windows_contacts_on_mac(&self, origin: DeviceId) -> bool {
+        self.cfg.os == Os::MacOS && self.peers.get(&origin).is_some_and(|p| p.os == Os::Windows)
+    }
+    pub(super) fn cancel_mac_contacts(&mut self, origin: Option<DeviceId>) {
+        let origins: Vec<DeviceId> = match origin {
+            Some(origin) => self
+                .mac_contacts
+                .contains_key(&origin)
+                .then_some(origin)
+                .into_iter()
+                .collect(),
+            None => self.mac_contacts.keys().copied().collect(),
+        };
+        for origin in origins {
+            let Some(mut session) = self.mac_contacts.remove(&origin) else {
+                continue;
+            };
+            let mut actions = Vec::new();
+            session.cancel(0, &mut actions);
+            self.emit_mac_contact_actions(origin, actions);
+        }
+    }
+    fn receive_windows_contacts(&mut self, origin: DeviceId, frame: Frame) {
+        if self.holder != self.me() || self.claim != self.me() {
+            if frame.phase.ends() {
+                self.cancel_mac_contacts(Some(origin));
+            }
+            return;
+        }
+        let session = self.mac_contacts.entry(origin).or_default();
+        let mut actions = Vec::new();
+        session.apply(&frame, &mut actions);
+        let idle = !session.active();
+        if idle {
+            self.mac_contacts.remove(&origin);
+        }
+        self.emit_mac_contact_actions(origin, actions);
+    }
+    fn emit_mac_contact_actions(&mut self, origin: DeviceId, actions: Vec<crate::contact_mac::Action>) {
+        for action in actions {
+            match action {
+                crate::contact_mac::Action::Scroll { dx, dy, phase } => {
+                    self.inject_scroll(origin, SourceKind::Touchpad, dx, dy, ScrollAmount::Pixels, phase, None);
+                }
+                crate::contact_mac::Action::Gesture(gesture) => {
+                    if gesture.ends() {
+                        self.gesture_active.remove(&origin);
+                    } else {
+                        self.gesture_active.insert(origin, gesture);
+                    }
+                    self.out.push(Output::Inject(InjectEvent::Gesture(gesture)));
+                }
+            }
+        }
     }
     pub(super) fn receive_contacts(&mut self, origin: DeviceId, frame: Frame) {
+        if self.windows_contacts_on_mac(origin) {
+            self.receive_windows_contacts(origin, frame);
+            return;
+        }
         // No forwarding: focus handoff cancels the old target locally and at source.
         if self.holder != self.me() || self.claim != self.me() {
             self.diagnostic_contact_gate(origin, &InputMsg::TouchpadContacts(frame), 8);
@@ -828,6 +888,7 @@ impl Router {
 
     pub(super) fn retire_received_multifinger(&mut self) {
         self.cancel_received_contacts();
+        self.cancel_mac_contacts(None);
         self.pending_contacts.clear();
         let mut cancel_scroll = false;
         for state in self.multifinger.values_mut() {
@@ -2301,6 +2362,48 @@ mod tests {
                 }),
                 ..
             }
+        )));
+    }
+
+    #[test]
+    fn mac_receiver_turns_windows_contacts_into_scroll() {
+        let origin = DeviceId([2; 32]);
+        let mut r = router();
+        r.cfg.os = Os::MacOS;
+        r.set_touchpad_contacts(None);
+        r.test_connect(origin, 0);
+        r.set_peer_os(origin, Os::Windows, 0);
+        r.holder = r.me();
+        r.claim = r.me();
+        r.receive_contacts(origin, Frame::between(None, &sample(0, 2, 1000)));
+        r.out.clear();
+        r.receive_contacts(
+            origin,
+            Frame::between(Some(&sample(0, 2, 1000)), &sample(8000, 2, 1400)),
+        );
+        assert!(r.out.iter().any(|o| matches!(
+            o,
+            Output::Inject(InjectEvent::Scroll {
+                phase: ScrollPhase::Began,
+                ..
+            })
+        )));
+        assert!(
+            !r.out
+                .iter()
+                .any(|o| matches!(o, Output::Inject(InjectEvent::TouchpadContacts(_))))
+        );
+        r.out.clear();
+        r.receive_contacts(
+            origin,
+            Frame::between(Some(&sample(8000, 2, 1400)), &sample(16000, 0, 0)),
+        );
+        assert!(r.out.iter().any(|o| matches!(
+            o,
+            Output::Inject(InjectEvent::Scroll {
+                phase: ScrollPhase::Ended,
+                ..
+            })
         )));
     }
 }
