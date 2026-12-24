@@ -3,7 +3,7 @@
   "packages": [
     {
       "name": "oink-native",
-      "version": "0.4.0",
+      "version": "0.5.0",
       "path": "ext/oink-native",
       "module": "oink-native"
     }

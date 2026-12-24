@@ -41,6 +41,10 @@ use crate::ptp::{Assembler, device_id};
 
 /// 触摸板「有手指」的判定窗口。
 pub(crate) const TOUCH_WINDOW: Duration = Duration::from_millis(100);
+/// Multi-finger PTP wheel inertia can trail lift by hundreds of ms; match the receiver tail.
+pub(crate) const MULTIFINGER_WHEEL_TAIL: Duration = Duration::from_secs(2);
+/// Multi-finger PTP gestures can synthesize shortcut keys right as or after fingers lift.
+pub(crate) const MULTIFINGER_KEY_TAIL: Duration = Duration::from_millis(500);
 
 const PAGE_DIGITIZER: u16 = 0x0D;
 const USAGE_TOUCHPAD: u16 = 0x05;
@@ -129,9 +133,8 @@ pub(crate) struct RawTracker {
     pub motion: Option<(f64, f64)>,
     samples: [Sample; MAX_SAMPLES],
     sample_len: usize,
-    /// 最近一次成功组装的触点样本。
-    last_sample: Option<Instant>,
-    last_sample_len: u8,
+    /// Last time a multi-finger (>= 2) contact sample was emitted.
+    last_multifinger: Option<Instant>,
     /// 最近一次「有触点」的触摸板报告。
     pub last_touch: Option<Instant>,
     pub last_contacts: u32,
@@ -153,14 +156,17 @@ impl RawTracker {
             .is_some_and(|t| now.saturating_duration_since(t) < TOUCH_WINDOW)
     }
 
-    /// Contact frames are being assembled, so PTP wheel duplicates can be dropped.
-    pub(crate) fn contacts_streaming(&self, now: Instant) -> bool {
-        self.last_sample
-            .is_some_and(|t| now.saturating_duration_since(t) < TOUCH_WINDOW)
+    /// True while a multi-finger contact stream is active or within the PTP inertia tail.
+    pub(crate) fn multifinger_wheel_tail(&self, now: Instant) -> bool {
+        self.last_multifinger
+            .is_some_and(|t| now.saturating_duration_since(t) < MULTIFINGER_WHEEL_TAIL)
     }
 
-    pub(crate) fn multifinger_active(&self, now: Instant) -> bool {
-        self.contacts_streaming(now) && self.last_sample_len >= 2
+    /// True while a multi-finger contact stream is active or briefly after lift,
+    /// covering OS-synthesized 3/4-finger gesture shortcut keys.
+    pub(crate) fn multifinger_key_tail(&self, now: Instant) -> bool {
+        self.last_multifinger
+            .is_some_and(|t| now.saturating_duration_since(t) < MULTIFINGER_KEY_TAIL)
     }
 
     pub(crate) fn take_samples(&mut self) -> ([Sample; MAX_SAMPLES], usize) {
@@ -174,8 +180,9 @@ impl RawTracker {
             self.samples[self.sample_len] = sample;
             self.sample_len += 1;
         }
-        self.last_sample = Some(now);
-        self.last_sample_len = sample.len;
+        if sample.len >= 2 {
+            self.last_multifinger = Some(now);
+        }
         if sample.len > 0 {
             self.last_touch = Some(now);
             self.last_contacts = u32::from(sample.len);
@@ -392,5 +399,22 @@ mod registration_tests {
             assert!(!registrations.iter().any(|r| r.usUsagePage == 1 && r.usUsage == 6));
             assert_eq!(registrations.map(|r| (r.usUsagePage, r.usUsage)), [(1, 2), (0x0D, 5)]);
         }
+    }
+
+    #[test]
+    fn multifinger_tails_survive_finger_lift_frame_and_expire() {
+        let mut tracker = RawTracker::default();
+        let t0 = Instant::now();
+        let mut two_fingers = Sample::default();
+        two_fingers.len = 2;
+        tracker.push_sample(two_fingers, t0);
+        // Finger-lift frame resets sample.len to 0, right when Windows commits shortcut keys.
+        tracker.push_sample(Sample::default(), t0 + Duration::from_millis(20));
+
+        assert!(tracker.multifinger_key_tail(t0 + Duration::from_millis(100)));
+        assert!(tracker.multifinger_wheel_tail(t0 + Duration::from_millis(100)));
+        assert!(!tracker.multifinger_key_tail(t0 + MULTIFINGER_KEY_TAIL));
+        assert!(tracker.multifinger_wheel_tail(t0 + MULTIFINGER_KEY_TAIL));
+        assert!(!tracker.multifinger_wheel_tail(t0 + MULTIFINGER_WHEEL_TAIL));
     }
 }

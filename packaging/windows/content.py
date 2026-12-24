@@ -259,19 +259,32 @@ def verify_registration(tables, metadata, identity):
 
 
 def verify_msi(manifest, extracted, identity, tables):
+    from inventory import relative_file
     root = ET.parse(manifest).getroot()
     files = elements(root, 'File')
     names = {node.get('Name'): node for node in files}
+    directories = {row[0]: (row[1], row[2].split('|')[-1]) for row in tables['Directory']}
+    components_map = {row[0]: row[2] for row in tables['Component']}
+    by_rel = {
+        relative_file(components_map[row[1]], row[2].split('|')[-1], directories): row[0]
+        for row in tables['File']
+    }
     expected = {identity['binaries'][role] + '.exe' for role in
                 ('ui', 'agent', 'service', 'update_worker', 'crash_collector')}
-    actual = {name for name in names if name and name.lower().endswith('.exe')}
-    if actual != expected:
-        raise RuntimeError('MSI executable inventory differs from the five product roles')
+    actual = {rel for rel in by_rel if rel.lower().endswith('.exe')}
+    if actual != expected | {'nsh-ui/Oink.exe'}:
+        raise RuntimeError(f'MSI executable inventory differs from expected roles + nsh-ui/Oink.exe: {sorted(actual)}')
+    for required in ('nsh-ui/Oink.exe', 'nsh-ui/dxcompiler.dll', 'nsh-ui/nsh/bundle.nshc'):
+        if required not in by_rel:
+            raise RuntimeError(f'MSI NSH UI payload missing: {required}')
+    nsh_exe = extracted / 'File' / by_rel['nsh-ui/Oink.exe']
+    if not nsh_exe.is_file() or nsh_exe.read_bytes()[:2] != b'MZ':
+        raise RuntimeError('MSI NSH UI executable is missing or invalid')
     components = []
     if "OinkPasteMenu.dll" not in names:
         raise RuntimeError("Paste as File state handler DLL missing from MSI")
     for name in sorted(expected | {"OinkPasteMenu.dll"}):
-        path = extracted / 'File' / names[name].get('Id')
+        path = extracted / 'File' / by_rel[name]
         if not path.is_file() or path.read_bytes()[:2] != b'MZ':
             raise RuntimeError('MSI payload executable is missing or invalid')
         image_identity(path)  # Require actual x64 CodeView identity for every role.
@@ -310,8 +323,6 @@ def verify_msi(manifest, extracted, identity, tables):
             len(folders) != 2 or {tuple(row) for row in folders} !=
             {('INSTALLFOLDER', 'InstallRoot'), ('MAINTENANCEFOLDER', 'MaintenanceRoot')}):
         raise RuntimeError('MSI protected installation/maintenance ACLs missing')
-    if not any('WEBVIEW2RUNTIME' in node.get('Condition', '') for node in elements(root, 'Launch')):
-        raise RuntimeError('MSI WebView2 prerequisite check missing')
     for name in (identity['windows']['receipt'], identity['metadata_file']):
         if name not in names:
             raise RuntimeError('MSI build metadata missing')

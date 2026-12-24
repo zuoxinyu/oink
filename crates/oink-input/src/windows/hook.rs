@@ -1970,15 +1970,6 @@ impl State {
             self.watch_after_restore(info);
         }
         let remote = matches!(self.mode, CaptureMode::Remote { .. });
-        // Contact frames already carry the pan. Forwarding the PTP wheel as well
-        // would scroll twice on a receiver that converts those contacts.
-        if remote
-            && matches!(msg, WM_MOUSEWHEEL | WM_MOUSEHWHEEL)
-            && self.raw.contacts_streaming(now)
-            && external::mouse_origin(info) != crate::windows_external_input::Origin::External
-        {
-            return Prepared::Swallow;
-        }
         // Swallowing here also suppresses WM_INPUT. Raw game capture instead
         // confines the pointer under our cursor-cover window and allows only
         // physical MOVE. External synthetic input was classified before this path;
@@ -2092,9 +2083,10 @@ impl State {
             return Prepared::Pass;
         }
         let remote = matches!(self.mode, CaptureMode::Remote { .. });
-        // Three- and four-finger PTP gestures can synthesize shortcut keys.
-        // Those keys would otherwise be forwarded beside the contact stream.
-        if remote && info.flags.0 & LLKHF_INJECTED.0 != 0 && self.raw.multifinger_active(now) {
+        // Three- and four-finger PTP gestures can synthesize shortcut keys both
+        // during contact and right after finger lift. Swallow them so they are
+        // neither forwarded beside the contact stream nor acted on locally.
+        if remote && info.flags.0 & LLKHF_INJECTED.0 != 0 && self.raw.multifinger_key_tail(now) {
             return Prepared::Swallow;
         }
         let pressed = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
@@ -2659,10 +2651,31 @@ fn mouse_proc_with_next(code: i32, wparam: WPARAM, lparam: LPARAM, next: impl Fn
             return external::pass_mouse(wparam.0 as u32, info, next);
         }
         let origin_kind = external::mouse_origin(info);
-        if origin_kind == crate::windows_external_input::Origin::External
-            && external::mouse_local(wparam.0 as u32, info)
-        {
-            return external::pass_mouse(wparam.0 as u32, info, next);
+        if origin_kind == crate::windows_external_input::Origin::External {
+            let msg = wparam.0 as u32;
+            let now = Instant::now();
+            let ptp_synthesized = with_state(|st| {
+                matches!(st.mode, CaptureMode::Remote { .. })
+                    && ((matches!(msg, WM_MOUSEWHEEL | WM_MOUSEHWHEEL) && st.raw.multifinger_wheel_tail(now))
+                        || (matches!(
+                            msg,
+                            WM_LBUTTONDOWN
+                                | WM_LBUTTONUP
+                                | WM_RBUTTONDOWN
+                                | WM_RBUTTONUP
+                                | WM_MBUTTONDOWN
+                                | WM_MBUTTONUP
+                                | WM_XBUTTONDOWN
+                                | WM_XBUTTONUP
+                        ) && st.raw.multifinger_key_tail(now)))
+            })
+            .unwrap_or(false);
+            if ptp_synthesized {
+                return LRESULT(1);
+            }
+            if external::mouse_local(msg, info) {
+                return external::pass_mouse(msg, info, next);
+            }
         }
         if origin_kind == crate::windows_external_input::Origin::Physical {
             // OS event times are wrapping milliseconds; this is callback queue delay, not hardware latency.
@@ -2672,7 +2685,11 @@ fn mouse_proc_with_next(code: i32, wparam: WPARAM, lparam: LPARAM, next: impl Fn
             );
         }
         let now = Instant::now();
-        let owns_wheel = with_state(|st| st.touchpad.owns_ambiguous_wheel(now)).unwrap_or(false);
+        let owns_wheel = with_state(|st| {
+            st.touchpad.owns_ambiguous_wheel(now)
+                || (matches!(st.mode, CaptureMode::Remote { .. }) && st.raw.multifinger_wheel_tail(now))
+        })
+        .unwrap_or(false);
         // Read before borrowing State: PeekMessage can dispatch sent messages.
         let origin = super::wheel_origin::hook(wparam.0 as u32, info, owns_wheel);
         let _in_hook = InHook::enter();
@@ -2731,6 +2748,18 @@ fn mouse_proc_with_next(code: i32, wparam: WPARAM, lparam: LPARAM, next: impl Fn
                 } else {
                     Prepared::Pass
                 };
+            }
+            // Contact frames already carry multi-finger pan/gestures. Swallow PTP
+            // wheel promotion both during contact and through the inertia tail after
+            // lift so local inertia bursts never leak into the remote stream; real
+            // physical mouse wheels still pass through.
+            if matches!(st.mode, CaptureMode::Remote { .. })
+                && matches!(msg, WM_MOUSEWHEEL | WM_MOUSEHWHEEL)
+                && st.raw.multifinger_wheel_tail(now)
+                && external::mouse_origin(info) == crate::windows_external_input::Origin::Physical
+                && origin != super::wheel_origin::Origin::PhysicalMouse
+            {
+                return Prepared::Swallow;
             }
             st.prepare_mouse(msg, info, now)
         });
@@ -2970,6 +2999,15 @@ fn keyboard_proc_with_next(code: i32, wparam: WPARAM, lparam: LPARAM, next: impl
             Origin::Own | Origin::Marker => {
                 keyboard_trace::outcome(&mut key_trace, TraceOutcome::Own);
                 return next();
+            }
+            Origin::External
+                if with_state(|st| {
+                    matches!(st.mode, CaptureMode::Remote { .. }) && st.raw.multifinger_key_tail(Instant::now())
+                })
+                .unwrap_or(false) =>
+            {
+                keyboard_trace::outcome(&mut key_trace, TraceOutcome::Swallowed);
+                return LRESULT(1);
             }
             Origin::External if external::key_local(wparam.0 as u32, info) => {
                 // Observe only the recovery chord: external-local keys must not

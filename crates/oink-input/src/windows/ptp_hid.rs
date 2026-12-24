@@ -164,8 +164,14 @@ fn axis_caps(values: &[HIDP_VALUE_CAPS], collection: u16, page: u16, usage: u16)
         physical_min: caps.PhysicalMin,
         physical_max: caps.PhysicalMax,
         units: caps.Units,
-        units_exp: caps.UnitsExp as i32,
+        units_exp: unit_exponent(caps.UnitsExp as u32),
     })
+}
+
+/// HID 1.11 Unit Exponent is a 4-bit two's-complement nibble (0x8..=0xF map to -8..=-1).
+fn unit_exponent(raw: u32) -> i32 {
+    let nibble = (raw & 0x0f) as i32;
+    if nibble >= 8 { nibble - 16 } else { nibble }
 }
 
 fn usage_of_value(caps: &HIDP_VALUE_CAPS) -> Option<u16> {
@@ -226,4 +232,43 @@ unsafe fn button_on(preparsed: PHIDP_PREPARSED_DATA, report: &mut [u8], collecti
         )
     };
     status == HIDP_STATUS_SUCCESS && usages[..len as usize].contains(&usage)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::unit_exponent;
+    use crate::ptp::{Axis, surface_from_axes};
+
+    #[test]
+    fn hid_unit_exponent_nibble_is_signed() {
+        assert_eq!(unit_exponent(0x00), 0);
+        assert_eq!(unit_exponent(0x07), 7);
+        assert_eq!(unit_exponent(0x08), -8);
+        assert_eq!(unit_exponent(0x0d), -3);
+        assert_eq!(unit_exponent(0x0e), -2);
+        assert_eq!(unit_exponent(0x0f), -1);
+    }
+
+    #[test]
+    fn real_touchpad_descriptor_decodes_to_physical_himetric() {
+        let x = Axis {
+            logical_min: 0,
+            logical_max: 3282,
+            physical_min: 0,
+            physical_max: 547,
+            units: 0x13,
+            units_exp: unit_exponent(14),
+        };
+        let y = Axis {
+            logical_min: 0,
+            logical_max: 2124,
+            physical_min: 0,
+            physical_max: 354,
+            units: 0x13,
+            units_exp: unit_exponent(14),
+        };
+        let surface = surface_from_axes(x, y).unwrap();
+        assert_eq!(surface.width, 13_894);
+        assert_eq!(surface.height, 8_992);
+    }
 }

@@ -626,20 +626,33 @@ export async function boot() {
 }
 
 export async function savePrefs(patch: Record<string, unknown>) {
-  if ("theme_mode" in patch || "theme_accent" in patch) {
-    const current = prefs() ?? {};
-    const accent = (patch.theme_accent ?? current.theme_accent) as { light?: string; dark?: string } | undefined;
-    const mode = (patch.theme_mode ?? current.theme_mode) as string | undefined;
-    applyThemePrefs(mode, accent?.light, accent?.dark);
-    prefs.set({ ...current, ...patch });
+  const prev = prefs();
+  const next = { ...(prev ?? {}), ...patch };
+  applyPrefs(next);
+  try {
+    const updated = await call<any>("set_ui_preferences", { settings: patch });
+    if (updated) applyPrefs(updated);
+    await refresh();
+  } catch (error) {
+    if (prev) applyPrefs(prev);
+    throw error;
   }
-  await call("set_ui_preferences", { settings: patch });
-  await refresh();
 }
 
 export async function saveInput(patch: Record<string, unknown>) {
-  await call("set_input_settings", { settings: patch });
-  await refresh();
+  const prev = input();
+  const optimistic: Record<string, unknown> = { ...(prev ?? {}), ...patch };
+  if ("accept_contacts" in patch) {
+    optimistic.touchpad_injection_enabled = patch.accept_contacts;
+  }
+  input.set(optimistic);
+  try {
+    await call("set_input_settings", { settings: patch });
+    await refresh();
+  } catch (error) {
+    if (prev) input.set(prev);
+    throw error;
+  }
 }
 
 export function friendlyError(error: unknown): string {

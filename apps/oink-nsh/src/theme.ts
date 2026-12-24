@@ -1,4 +1,4 @@
-import { colorScheme, reduceMotion, setColorScheme, signal } from "nsh";
+import { colorScheme, computed, reduceMotion, setColorScheme, signal } from "nsh";
 
 export type ThemeMode = "system" | "light" | "dark";
 export type AccentPreset = "pink" | "orange" | "amber" | "blue" | "violet";
@@ -135,7 +135,7 @@ export interface Palette {
   cardInset: string;
 }
 
-export function palette(): Palette {
+function computePalette(): Palette {
   const dark = isDark();
   const preset = accentPresetOf(accentHexSignal());
   const swatch = preset ? ACCENT_SWATCHES.find((item) => item.value === preset)! : null;
@@ -273,6 +273,31 @@ export function palette(): Palette {
     tipShadow: "0 6px 18px rgba(0,0,0,0.12)",
     cardInset: "inset 0 1.5px 0 #FFFFFFE6",
   };
+}
+
+const currentPalette = computed<Palette>(() => computePalette());
+
+const PALETTE_KEYS: ReadonlyArray<keyof Palette> = [
+  "dark", "bg", "surface", "card", "raised", "well", "well2", "wellHi",
+  "fill", "fillHover", "hover", "pop", "thumb", "line", "line2", "hi", "scrim",
+  "text", "text2", "text3", "inverse", "inverseHover", "onInverse",
+  "accent", "accentFill", "accentFillHover", "accentDeep", "accentText", "accentSoft", "accentTint", "onAccent", "volOn",
+  "success", "successText", "successSoft", "warning", "warningText", "warningSoft",
+  "danger", "dangerText", "dangerSoft", "dangerSoft2", "info", "infoText",
+  "winLogo", "lockupInk", "offlineBg", "offlineInk", "crown", "crownEdge", "doodleStroke",
+  "popupShadow", "shellShadow", "tipShadow", "cardInset",
+];
+
+const livePalette = {} as Palette;
+for (const key of PALETTE_KEYS) {
+  Object.defineProperty(livePalette, key, {
+    enumerable: true,
+    get: () => currentPalette()[key],
+  });
+}
+
+export function palette(): Palette {
+  return livePalette;
 }
 
 export function motionScale(mode: MotionMode): number {

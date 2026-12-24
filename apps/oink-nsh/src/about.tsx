@@ -27,8 +27,6 @@ async function loadTerms(paths: string[], copyright: string[] = []) {
 export function AboutView() {
   language();
   const p = palette();
-  const ver = version() || "0.4.0";
-  const buildNo = build();
 
   const goBack = () => {
     if (selected()) {
@@ -76,7 +74,7 @@ export function AboutView() {
           />
           <Image src={wordmarkIcon(p.lockupInk)} style={{ width: 82, height: 30, marginTop: 18 }} />
           <Text class="mt-2.5 font-mono text-[12.5px] font-medium" style={{ color: p.text2 }}>
-            {buildNo == null ? tr("版本 {0}", ver) : tr("版本 {0} ({1})", ver, buildNo)}
+            {build() == null ? tr("版本 {0}", version() || "0.5.0") : tr("版本 {0} ({1})", version() || "0.5.0", build()!)}
           </Text>
           <AboutLinkButton
             icon={githubIcon(p.text)}

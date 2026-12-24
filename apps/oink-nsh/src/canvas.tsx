@@ -1,4 +1,4 @@
-import { Canvas, computed, Image, signal, Text, View } from "nsh";
+import { Canvas, computed, effect, Image, signal, Text, View } from "nsh";
 import { Button, Menu, MenuItem, MenuSeparator, Tooltip } from "nsh/base";
 import {
   bounds as rectBounds, compactUnits, cornerClearance, CORNERS, freeGroup, resizeFromCorner, snapGroup, snapGroupResize,
@@ -11,6 +11,7 @@ import {
 import { HostContextMenu, menuPopupStyle, ScreenMenuItems } from "./menu";
 import { DUR, enterPop, enterRise, popupAnimProps, trColors, trEase, trSpring } from "./motion";
 import { profileName, screenPixels } from "./present";
+import { placementsFromScreens, type Placement, type ProjectionEvent } from "./projection";
 import type { Card, Screen } from "./state";
 import { palette, withAlpha } from "./theme";
 
@@ -132,7 +133,8 @@ export function ArrangementCanvas(props: {
   canRedo: boolean;
   onLayout: (size: { w: number; h: number }) => void;
   onSelect: (device: string | null) => void;
-  onCommitScreens: (device: string, placements: Array<{ device: string; origin: { x: number; y: number }; scale: number }>) => void;
+  onProjection?: (event: ProjectionEvent) => void;
+  onCommitScreens: (device: string, placements: Placement[]) => void;
   onUndo: () => void;
   onRedo: () => void;
   onCreate: () => void;
@@ -146,6 +148,18 @@ export function ArrangementCanvas(props: {
   const hoverCorner = signal<Corner | null>(null);
   const profileHovered = signal(false);
   const toolbarWidth = signal(290);
+  let suppressCanvasPress = false;
+
+  effect(() => () => {
+    props.onProjection?.({ type: "close" });
+  });
+
+  const emitProjection = (previewRects?: Record<string, Rect>) => {
+    const placements = placementsFromScreens(props.screens, previewRects);
+    if (placements.length) {
+      props.onProjection?.({ type: "update", placements });
+    }
+  };
 
   const list = computed(() => visibleScreens(props.screens, props.cards));
   const activeDrag = () => dragState();
@@ -185,6 +199,7 @@ export function ArrangementCanvas(props: {
   const startDrag = (device: string, mode: "move" | "resize", x: number, y: number, corner?: Corner) => {
     const members = allRects().filter((item) => item.screen.key.device === device);
     if (!members.length) return;
+    suppressCanvasPress = true;
     lockedFit.set(fit());
     const originBounds = rectBounds(members.map((item) => item.rect));
     dragState.set({
@@ -206,6 +221,7 @@ export function ArrangementCanvas(props: {
       preview: {},
       overlap: false,
     });
+    emitProjection();
   };
 
   const updateDrag = (x: number, y: number, suppressSnap: boolean) => {
@@ -251,13 +267,21 @@ export function ArrangementCanvas(props: {
       };
     }
     dragState.set({ ...current, preview: nextPreview });
+    emitProjection(nextPreview);
   };
 
   const finishDrag = () => {
     const current = dragState();
     dragState.set(null);
     lockedFit.set(null);
-    if (!current || !Object.keys(current.preview).length) return;
+    if (suppressCanvasPress) {
+      setTimeout(() => { suppressCanvasPress = false; }, 0);
+    }
+    if (!current) return;
+    if (!Object.keys(current.preview).length) {
+      props.onProjection?.({ type: "linger" });
+      return;
+    }
 
     // Optional auto-compact using BigInt unit compaction.
     let finalPreview = current.preview;
@@ -286,21 +310,9 @@ export function ArrangementCanvas(props: {
       finalPreview = next;
     }
 
-    const devices = [...new Set(curList.map((screen) => screen.key.device))];
-    const placements = devices.map((device) => {
-      const source = curList.find((item) => item.key.device === device)!;
-      const key = `${source.key.device}:${source.key.display}`;
-      const rect = finalPreview[key] ?? { x: source.origin.x, y: source.origin.y, w: source.size.w, h: source.size.h };
-      const nativeW = source.display?.bounds?.w || source.size.w || 1;
-      const nativeX = source.display?.bounds?.x ?? 0;
-      const nativeY = source.display?.bounds?.y ?? 0;
-      const scale = rect.w / nativeW;
-      return {
-        device,
-        origin: { x: rect.x - nativeX * scale, y: rect.y - nativeY * scale },
-        scale,
-      };
-    });
+    emitProjection(finalPreview);
+    props.onProjection?.({ type: "linger" });
+    const placements = placementsFromScreens(props.screens, finalPreview);
     props.onCommitScreens(current.device, placements);
   };
 
@@ -314,10 +326,14 @@ export function ArrangementCanvas(props: {
       }}
       onLayout={(event) => props.onLayout({ w: event.bounds.size.width, h: event.bounds.size.height })}
       onPress={() => {
-        if (!dragState()) props.onSelect(null);
+        if (!dragState() && !suppressCanvasPress) props.onSelect(null);
       }}
       onMouseMove={(event) => {
-        if (!dragState() || event.pressedButton !== "left") return;
+        if (!dragState()) return;
+        if (event.pressedButton !== "left") {
+          finishDrag();
+          return;
+        }
         updateDrag(event.pagePosition.x, event.pagePosition.y, !!event.modifiers.shift);
       }}
       onMouseUp={finishDrag}
@@ -439,161 +455,262 @@ export function ArrangementCanvas(props: {
         </View>
       ) : null}
 
-      {/* Screen tiles */}
-      {allRects().map(({ screen, key, rect }) => {
-        const curFit = fit();
-        const owner = props.cards.find((card) => card.device === screen.key.device);
-        const android = screen.os === "android" || owner?.os === "android";
-        const offline = owner?.section === "offline" || (android && owner?.logo !== "android_privileged");
-        const pixels = screenPixels(screen);
-        const papers = props.wallpapers;
-        const image = offline
-          ? undefined
-          : papers[key] ?? Object.entries(papers).find(([k]) => k.startsWith(`${screen.key.device}:`))?.[1];
-        const selected = props.selected === screen.key.device;
-        const others = allRects().filter((item) => item.key !== key).map((item) => item.rect);
-        const radii = computeCornerRadii(rect, others, SCREEN_R);
-        const width = Math.max(72, rect.w * curFit.scale);
-        const height = Math.max(48, rect.h * curFit.scale);
-        const left = curFit.ox + rect.x * curFit.scale;
-        const top = curFit.oy + rect.y * curFit.scale;
-
+      {/* Screen tiles — keyed to stable visible list so selection/drag never remounts tiles mid-press */}
+      {list().map((screen) => {
+        const key = `${screen.key.device}:${screen.key.display}`;
         return (
-          <View
-            class="absolute"
-            style={{
-              left: selected ? left - 4.5 : left,
-              top: selected ? top - 4.5 : top,
-              width: selected ? width + 9 : width,
-              height: selected ? height + 9 : height,
-              zIndex: selected ? 4 : 2,
+          <ScreenTile
+            screen={screen}
+            tileKey={key}
+            allRects={allRects}
+            fit={fit}
+            cards={() => props.cards}
+            wallpapers={() => props.wallpapers}
+            selected={() => props.selected}
+            activeDrag={dragState}
+            onPressDown={(event) => {
+              props.onSelect(screen.key.device);
+              startDrag(screen.key.device, "move", event.pagePosition.x, event.pagePosition.y);
             }}
-          >
-            {selected ? (
-              <View
-                class="absolute inset-0"
-                style={{
-                  borderRadius: radii.borderTopLeftRadius + 4.5,
-                  borderTopLeftRadius: radii.borderTopLeftRadius + 4.5,
-                  borderTopRightRadius: radii.borderTopRightRadius + 4.5,
-                  borderBottomLeftRadius: radii.borderBottomLeftRadius + 4.5,
-                  borderBottomRightRadius: radii.borderBottomRightRadius + 4.5,
-                  borderWidth: 2,
-                  borderColor: p.accent,
-                  backgroundColor: p.well,
-                  ...enterPop(0.96, 0, "default").style,
-                }}
-              />
-            ) : null}
-            <View
-              class="absolute overflow-hidden"
-              style={{
-                left: selected ? 4.5 : 0,
-                top: selected ? 4.5 : 0,
-                width,
-                height,
-                ...radii,
-                borderWidth: selected ? 0 : 1,
-                borderColor: offline ? p.line2 : withAlpha(p.text, p.dark ? 0.14 : 0.08),
-                cursor: activeDrag()?.device === screen.key.device && activeDrag()?.mode === "move" ? "grabbing" : "grab",
-                boxShadow: p.dark ? "0 4px 14px rgba(0,0,0,0.35)" : "0 4px 12px rgba(20,22,30,0.12)",
-                ...(activeDrag() ? {} : trEase("border-radius, box-shadow", DUR[3], "out")),
-              }}
-              onPressDown={(event) => {
-                props.onSelect(screen.key.device);
-                startDrag(screen.key.device, "move", event.pagePosition.x, event.pagePosition.y);
-              }}
-            >
-              <HostContextMenu
-                id={`screen:${key}`}
-                fill
-                trigger={
-                  <View class="flex-1">
-                    {image ? (
-                      <Image src={image} class="absolute inset-0" style={{ width: "100%", height: "100%", objectFit: "cover" }} />
-                    ) : (
-                      <View class="absolute inset-0" style={{ backgroundColor: p.offlineBg }} />
-                    )}
-                    <View class="flex-1 items-center justify-center">
-                      <View
-                        class="flex-row items-center gap-2 rounded-[10px] px-2.5 py-[5px]"
-                        style={{
-                          backgroundColor: offline ? withAlpha(p.card, 0.92) : withAlpha(p.pop, p.dark ? 0.88 : 0.94),
-                          borderWidth: 1,
-                          borderColor: p.line,
-                          boxShadow: "0 2px 8px rgba(0,0,0,0.14)",
-                        }}
-                      >
-                        {offline ? (
-                          <Image src={offlineMonitorIcon(p.text3)} style={{ width: 15, height: 15 }} />
-                        ) : android ? (
-                          <Image src={osLogo("android", p, { logo: owner?.logo, knock: p.pop })} style={{ width: 16, height: 12 }} />
-                        ) : null}
-                        <View class="items-center">
-                          <Text class="line-clamp-1 text-[12px] font-semibold" style={{ color: offline ? p.text2 : p.text }}>
-                            {owner?.name ?? screen.device_name}
-                          </Text>
-                          {pixels.w > 0 && pixels.h > 0 ? (
-                            <Text class="font-mono text-[10.5px]" style={{ color: p.text2 }}>
-                              {pixels.w} × {pixels.h}
-                            </Text>
-                          ) : null}
-                        </View>
-                      </View>
-                    </View>
-                  </View>
-                }
-              >
-                <ScreenMenuItems screen={screen} />
-              </HostContextMenu>
-            </View>
-          </View>
+            onPressUp={finishDrag}
+            onPress={() => {
+              if (dragState()) {
+                finishDrag();
+                return;
+              }
+              if (suppressCanvasPress) return;
+              props.onSelect(screen.key.device);
+              emitProjection();
+              props.onProjection?.({ type: "linger" });
+            }}
+          />
         );
       })}
 
       {/* 4 corner resize handles for selected computer */}
-      {selectedGroupBox() && props.selected ? (
-        CORNERS.map((corner) => {
-          const box = selectedGroupBox()!;
-          const curFit = fit();
-          const left = curFit.ox + box.x * curFit.scale;
-          const top = curFit.oy + box.y * curFit.scale;
-          const width = box.w * curFit.scale;
-          const height = box.h * curFit.scale;
-          const hx = corner[1] === "e" ? left + width + HANDLE_GAP - 15 : left - HANDLE_GAP - 3;
-          const hy = corner[0] === "s" ? top + height + HANDLE_GAP - 15 : top - HANDLE_GAP - 3;
-          const activeHandle = activeDrag()?.mode === "resize" && activeDrag()?.corner === corner;
-          const hot = hoverCorner() === corner || activeHandle;
-          return (
-            <View
-              class="absolute z-20 items-center justify-center"
-              style={{
-                left: hx,
-                top: hy,
-                width: 18,
-                height: 18,
-                opacity: hot ? 1 : 0.45,
-                transform: [{ scale: hot ? 1.08 : 1 }],
-                cursor: corner === "nw" || corner === "se" ? "nwse-resize" : "nesw-resize",
-                ...(activeDrag() ? {} : trEase("opacity, transform", DUR[2], "out")),
-              }}
-              onMouseEnter={() => hoverCorner.set(corner)}
-              onMouseLeave={() => { if (hoverCorner() === corner) hoverCorner.set(null); }}
-              onPressDown={(event) => {
-                startDrag(props.selected!, "resize", event.pagePosition.x, event.pagePosition.y, corner);
-              }}
-            >
-              <Image src={cornerArcSvg(corner, hot ? p.accent : p.text3)} style={{ width: 18, height: 18 }} />
-            </View>
-          );
-        })
-      ) : null}
+      {CORNERS.map((corner) => (
+        <CornerHandle
+          corner={corner}
+          selected={() => props.selected}
+          groupBox={selectedGroupBox}
+          fit={fit}
+          activeDrag={dragState}
+          hoverCorner={hoverCorner}
+          onPressDown={(event) => {
+            const dev = props.selected;
+            if (dev) startDrag(dev, "resize", event.pagePosition.x, event.pagePosition.y, corner);
+          }}
+          onPressUp={finishDrag}
+          onPress={() => {
+            if (dragState()) {
+              finishDrag();
+              return;
+            }
+            if (suppressCanvasPress) return;
+            emitProjection();
+            props.onProjection?.({ type: "linger" });
+          }}
+        />
+      ))}
 
       {!list().length ? (
         <View class="flex-1 items-center justify-center">
           <Text class="text-[13px]" style={{ color: p.text3 }}>{tr("没有可共享的屏幕")}</Text>
         </View>
       ) : null}
+    </View>
+  );
+}
+
+function ScreenTile(props: {
+  screen: Screen;
+  tileKey: string;
+  allRects: () => Array<{ screen: Screen; key: string; rect: Rect }>;
+  fit: () => ReturnType<typeof canvasBounds>;
+  cards: () => Card[];
+  wallpapers: () => Record<string, string>;
+  selected: () => string | null;
+  activeDrag: () => CanvasDragState | null;
+  onPressDown: (event: any) => void;
+  onPressUp: () => void;
+  onPress: () => void;
+}) {
+  const p = palette();
+  const rect = computed(() =>
+    props.allRects().find((item) => item.key === props.tileKey)?.rect ?? {
+      x: props.screen.origin.x,
+      y: props.screen.origin.y,
+      w: props.screen.size.w,
+      h: props.screen.size.h,
+    },
+  );
+  const owner = computed(() => props.cards().find((card) => card.device === props.screen.key.device));
+  const android = computed(() => props.screen.os === "android" || owner()?.os === "android");
+  const offline = computed(() => owner()?.section === "offline" || (android() && owner()?.logo !== "android_privileged"));
+  const pixels = screenPixels(props.screen);
+  const image = computed(() => {
+    if (offline()) return undefined;
+    const papers = props.wallpapers();
+    return papers[props.tileKey] ?? Object.entries(papers).find(([k]) => k.startsWith(`${props.screen.key.device}:`))?.[1];
+  });
+  const isSelected = computed(() => props.selected() === props.screen.key.device);
+  const radii = computed(() => {
+    const others = props.allRects().filter((item) => item.key !== props.tileKey).map((item) => item.rect);
+    return computeCornerRadii(rect(), others, SCREEN_R);
+  });
+  const geom = computed(() => {
+    const curFit = props.fit();
+    const r = rect();
+    return {
+      width: Math.max(72, r.w * curFit.scale),
+      height: Math.max(48, r.h * curFit.scale),
+      left: curFit.ox + r.x * curFit.scale,
+      top: curFit.oy + r.y * curFit.scale,
+    };
+  });
+
+  return (
+    <View
+      class="absolute"
+      style={{
+        left: isSelected() ? geom().left - 4.5 : geom().left,
+        top: isSelected() ? geom().top - 4.5 : geom().top,
+        width: isSelected() ? geom().width + 9 : geom().width,
+        height: isSelected() ? geom().height + 9 : geom().height,
+        zIndex: isSelected() ? 4 : 2,
+      }}
+    >
+      {isSelected() ? (
+        <View
+          class="absolute inset-0"
+          style={{
+            borderRadius: radii().borderTopLeftRadius + 4.5,
+            borderTopLeftRadius: radii().borderTopLeftRadius + 4.5,
+            borderTopRightRadius: radii().borderTopRightRadius + 4.5,
+            borderBottomLeftRadius: radii().borderBottomLeftRadius + 4.5,
+            borderBottomRightRadius: radii().borderBottomRightRadius + 4.5,
+            borderWidth: 2,
+            borderColor: p.accent,
+            backgroundColor: p.well,
+            ...enterPop(0.96, 0, "default").style,
+          }}
+        />
+      ) : null}
+      <View
+        class="absolute overflow-hidden"
+        style={{
+          left: isSelected() ? 4.5 : 0,
+          top: isSelected() ? 4.5 : 0,
+          width: geom().width,
+          height: geom().height,
+          ...radii(),
+          borderWidth: isSelected() ? 0 : 1,
+          borderColor: offline() ? p.line2 : withAlpha(p.text, p.dark ? 0.14 : 0.08),
+          cursor: props.activeDrag()?.device === props.screen.key.device && props.activeDrag()?.mode === "move" ? "grabbing" : "grab",
+          boxShadow: p.dark ? "0 4px 14px rgba(0,0,0,0.35)" : "0 4px 12px rgba(20,22,30,0.12)",
+          ...(props.activeDrag() ? {} : trEase("border-radius, box-shadow", DUR[3], "out")),
+        }}
+        onPressDown={props.onPressDown}
+        onPressUp={props.onPressUp}
+        onPress={props.onPress}
+      >
+        <HostContextMenu
+          id={`screen:${props.tileKey}`}
+          fill
+          trigger={
+            <View class="flex-1">
+              {image() ? (
+                <Image src={image()!} class="absolute inset-0" style={{ width: "100%", height: "100%", objectFit: "cover" }} />
+              ) : (
+                <View class="absolute inset-0" style={{ backgroundColor: p.offlineBg }} />
+              )}
+              <View class="flex-1 items-center justify-center">
+                <View
+                  class="flex-row items-center gap-2 rounded-[10px] px-2.5 py-[5px]"
+                  style={{
+                    backgroundColor: offline() ? withAlpha(p.card, 0.92) : withAlpha(p.pop, p.dark ? 0.88 : 0.94),
+                    borderWidth: 1,
+                    borderColor: p.line,
+                    boxShadow: "0 2px 8px rgba(0,0,0,0.14)",
+                  }}
+                >
+                  {offline() ? (
+                    <Image src={offlineMonitorIcon(p.text3)} style={{ width: 15, height: 15 }} />
+                  ) : android() ? (
+                    <Image src={osLogo("android", p, { logo: owner()?.logo, knock: p.pop })} style={{ width: 16, height: 12 }} />
+                  ) : null}
+                  <View class="items-center">
+                    <Text class="line-clamp-1 text-[12px] font-semibold" style={{ color: offline() ? p.text2 : p.text }}>
+                      {owner()?.name ?? props.screen.device_name}
+                    </Text>
+                    {pixels.w > 0 && pixels.h > 0 ? (
+                      <Text class="font-mono text-[10.5px]" style={{ color: p.text2 }}>
+                        {pixels.w} × {pixels.h}
+                      </Text>
+                    ) : null}
+                  </View>
+                </View>
+              </View>
+            </View>
+          }
+        >
+          <ScreenMenuItems screen={props.screen} />
+        </HostContextMenu>
+      </View>
+    </View>
+  );
+}
+
+function CornerHandle(props: {
+  corner: Corner;
+  selected: () => string | null;
+  groupBox: () => Rect | null;
+  fit: () => ReturnType<typeof canvasBounds>;
+  activeDrag: () => CanvasDragState | null;
+  hoverCorner: ReturnType<typeof signal<Corner | null>>;
+  onPressDown: (event: any) => void;
+  onPressUp: () => void;
+  onPress: () => void;
+}) {
+  const p = palette();
+  const visible = computed(() => !!props.groupBox() && !!props.selected());
+  const pos = computed(() => {
+    const box = props.groupBox();
+    if (!box) return { x: -100, y: -100 };
+    const curFit = props.fit();
+    const left = curFit.ox + box.x * curFit.scale;
+    const top = curFit.oy + box.y * curFit.scale;
+    const width = box.w * curFit.scale;
+    const height = box.h * curFit.scale;
+    return {
+      x: props.corner[1] === "e" ? left + width + HANDLE_GAP - 15 : left - HANDLE_GAP - 3,
+      y: props.corner[0] === "s" ? top + height + HANDLE_GAP - 15 : top - HANDLE_GAP - 3,
+    };
+  });
+  const hot = computed(() =>
+    props.hoverCorner() === props.corner || (props.activeDrag()?.mode === "resize" && props.activeDrag()?.corner === props.corner),
+  );
+  return (
+    <View
+      class="absolute z-20 items-center justify-center"
+      style={{
+        display: visible() ? "flex" : "none",
+        left: pos().x,
+        top: pos().y,
+        width: 18,
+        height: 18,
+        opacity: hot() ? 1 : 0.45,
+        transform: [{ scale: hot() ? 1.08 : 1 }],
+        cursor: props.corner === "nw" || props.corner === "se" ? "nwse-resize" : "nesw-resize",
+        ...(props.activeDrag() ? {} : trEase("opacity, transform", DUR[2], "out")),
+      }}
+      onMouseEnter={() => props.hoverCorner.set(props.corner)}
+      onMouseLeave={() => { if (props.hoverCorner() === props.corner) props.hoverCorner.set(null); }}
+      onPressDown={props.onPressDown}
+      onPressUp={props.onPressUp}
+      onPress={props.onPress}
+    >
+      <Image src={cornerArcSvg(props.corner, hot() ? p.accent : p.text3)} style={{ width: 18, height: 18 }} />
     </View>
   );
 }

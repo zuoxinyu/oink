@@ -55,15 +55,6 @@
                       Name="CurrentBuildNumber" Type="raw" Bitness="always64" />
     </Property>
     <Launch Condition="Installed OR (VersionNT64 AND WINDOWSBUILD &gt;= $(var.MinimumWindowsBuild))" Message="Windows 10 version 1809 (build 17763) or later, or Windows 11 x64 is required." />
-    <!-- A per-machine product needs the machine-wide Evergreen Runtime so every
-         user session can open the UI. Do not silently download during install. -->
-    <Property Id="WEBVIEW2RUNTIME">
-      <RegistrySearch Id="WebView2Runtime" Root="HKLM" Bitness="always32"
-                      Key="SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
-                      Name="pv" Type="raw" />
-    </Property>
-    <Launch Condition="Installed OR (WEBVIEW2RUNTIME AND WEBVIEW2RUNTIME &lt;&gt; &quot;0.0.0.0&quot;)"
-            Message="Install the Microsoft Edge WebView2 Evergreen Runtime for all users, then run Oink Setup again: https://developer.microsoft.com/microsoft-edge/webview2/" />
     <Property Id="ARPNOMODIFY" Value="1" />
     <Property Id="ARPCOMMENTS" Value="Uninstalling removes Oink and its local user data." />
     <!-- Start maps a real shortcut target to its removable ARP product. Set the
@@ -274,6 +265,7 @@
       <?endif?>
       <ComponentRef Id="MaintenanceRoot" />
       <ComponentRef Id="DesktopEntry" />
+      <ComponentGroupRef Id="NshUi" />
       <ComponentGroupRef Id="Notices" />
     </Feature>
   </Package>

@@ -28,6 +28,8 @@ export function auditPackage(packageRoot,platform,root = resolve(dirname(fileURL
       // builds the paste handler from source before this attribution gate.
       // Reserve only these exact top-level Windows images.
       if (platform==='windows-x64' && ['OinkCredentialProvider.dll','OinkPasteMenu.dll'].includes(rel)) continue;
+      // NSH UI ships its own dxcompiler.dll alongside the upstream DXC license files and bundled UI icons.
+      if (platform==='windows-x64' && ['nsh-ui/dxcompiler.dll','nsh-ui/nsh/icon.ico','nsh-ui/nsh/assets/kofi.svg','nsh-ui/nsh/assets/wechat.svg','nsh-ui/nsh/assets/wechat-qr.png'].includes(rel)) continue;
       // Runtime/embedded-resource manifests still require packaging-owner review.
       // This gate rejects new standalone native libraries and media/font assets.
       if (/\.(dll|dylib|so|woff2?|ttf|otf|png|svg|icns|ico|cur|bmp|gif|webp|avif|wav|mp3|ogg|mp4|jpe?g)$/i.test(name.name) && !recognized.has(hash(readFileSync(file)))) throw Error(`Uninventoried packaged library/asset: ${rel}`);

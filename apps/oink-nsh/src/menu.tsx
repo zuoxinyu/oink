@@ -1,4 +1,4 @@
-import { Image, signal, Text, View } from "nsh";
+import { computed, Image, signal, Text, View } from "nsh";
 import { Button, ContextMenu, MenuItem, MenuSeparator, Submenu } from "nsh/base";
 import { call } from "./api";
 import { VolumeRow } from "./devices";
@@ -39,13 +39,13 @@ export function HostContextMenu(props: {
   onOpen?: () => void;
   fill?: boolean;
 }) {
-  const anim = popupAnimProps();
+  const anim = computed(popupAnimProps);
   return (
     <ContextMenu
       class={props.fill ? "flex-1" : undefined}
       popupStyle={menuPopupStyle()}
-      popupStartingStyle={anim.popupStartingStyle}
-      popupEndingStyle={anim.popupEndingStyle}
+      popupStartingStyle={anim().popupStartingStyle}
+      popupEndingStyle={anim().popupEndingStyle}
       open={openMenu() === props.id}
       trigger={
         <View
@@ -270,7 +270,6 @@ export function DeviceMenuItems(props: { card: Card; onLeave: (id: string) => vo
   const allCards = cards();
   const exitCard = allCards.find((item) => item.section !== "offline" && (item.status?.speaker.icon === "exit" || item.status?.speaker.configuredMode === "receiver"));
   const anyHidden = status?.screen.icon === "disabled" || screens().some((screen) => screen.key.device === card.device && screen.hidden);
-  const route = routesMap()[card.device];
 
   if (offline) {
     return (
@@ -503,20 +502,21 @@ export function DeviceMenuItems(props: { card: Card; onLeave: (id: string) => vo
             }
           >
             {(() => {
-              const auto = !route || route.selection?.type === "auto";
-              const inUse = (route?.rows ?? []).find((row: any) => row.current);
-              const passiveLocked = !!route?.passive && !route?.can_replace;
-              const autoMeta = auto && route?.current_rtt_ms != null
-                ? routeMeta({ state: "reachable", rtt_ms: route.current_rtt_ms })
+              const liveRoute = routesMap()[card.device];
+              const auto = !liveRoute || liveRoute.selection?.type === "auto";
+              const inUse = (liveRoute?.rows ?? []).find((row: any) => row.current);
+              const passiveLocked = !!liveRoute?.passive && !liveRoute?.can_replace;
+              const autoMeta = auto && liveRoute?.current_rtt_ms != null
+                ? routeMeta({ state: "reachable", rtt_ms: liveRoute.current_rtt_ms })
                 : null;
               const autoHint = auto
-                ? route?.relayed
+                ? liveRoute?.relayed
                   ? tr("经由中转连接")
-                  : route?.passive && route?.peer_ip
-                    ? tr("{0}（{1}） 连入", card.name, route.peer_ip)
+                  : liveRoute?.passive && liveRoute?.peer_ip
+                    ? tr("{0}（{1}） 连入", card.name, liveRoute.peer_ip)
                     : inUse?.ip ?? null
                 : null;
-              const ordered = orderRouteRows(route?.rows ?? []);
+              const ordered = orderRouteRows(liveRoute?.rows ?? []);
               return (
                 <View class="min-w-[230px]">
                   <RadioRow
@@ -527,23 +527,23 @@ export function DeviceMenuItems(props: { card: Card; onLeave: (id: string) => vo
                     checked={auto}
                     onSelect={() => { void applyRoute(card.device, { type: "auto" }); }}
                   />
-                  {route?.relayed ? (
+                  {liveRoute?.relayed ? (
                     <RadioRow
                       label={tr("中转")}
-                      hint={route.relay_label ?? tr("当前使用中转线路")}
+                      hint={liveRoute.relay_label ?? tr("当前使用中转线路")}
                       checked={false}
                       disabled
                       onSelect={() => undefined}
                     />
                   ) : null}
-                  {route?.remembered_ip && !ordered.some((row: any) => row.ip === route.remembered_ip) ? (
+                  {liveRoute?.remembered_ip && !ordered.some((row: any) => row.ip === liveRoute.remembered_ip) ? (
                     <RadioRow
-                      label={route.remembered_ip}
+                      label={liveRoute.remembered_ip}
                       mono
                       hint={tr("上次使用的地址")}
-                      checked={route?.selection?.type === "address" && route.selection.ip === route.remembered_ip}
+                      checked={liveRoute?.selection?.type === "address" && liveRoute.selection.ip === liveRoute.remembered_ip}
                       disabled={passiveLocked}
-                      onSelect={() => { void applyRoute(card.device, { type: "address", ip: route.remembered_ip }); }}
+                      onSelect={() => { void applyRoute(card.device, { type: "address", ip: liveRoute.remembered_ip }); }}
                     />
                   ) : null}
                   {ordered.map((row: any) => {
@@ -556,7 +556,7 @@ export function DeviceMenuItems(props: { card: Card; onLeave: (id: string) => vo
                         hint={passiveLocked ? tr("对方连入时无法切换线路") : null}
                         meta={meta.text}
                         metaColor={meta.color}
-                        checked={route?.selection?.type === "address" && route.selection.ip === row.ip}
+                        checked={liveRoute?.selection?.type === "address" && liveRoute.selection.ip === row.ip}
                         disabled={disabled}
                         onSelect={() => { void applyRoute(card.device, { type: "address", ip: row.ip }); }}
                       />

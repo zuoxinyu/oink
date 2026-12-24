@@ -388,7 +388,8 @@ unsafe extern "system" fn cover_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpara
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
         }
-        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_MOUSEACTIVATE | super::touchpad_suppress::WM_POINTERACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        msg if super::touchpad_suppress::is_pointer_message(msg) => LRESULT(0),
         WM_CLOSE => {
             // SAFETY: this thread owns the window.
             unsafe {
@@ -796,6 +797,7 @@ fn create_cover() -> Option<HWND> {
         .ok()?;
         // alpha = 1：肉眼不可见，但仍参与命中测试（alpha = 0 的分层窗口不接收鼠标）
         let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 1, LWA_ALPHA);
+        let _ = super::touchpad_suppress::register_touchpad_capable_window(hwnd, true);
         Some(hwnd)
     }
 }

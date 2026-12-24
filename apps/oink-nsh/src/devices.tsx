@@ -89,8 +89,10 @@ export function DeviceList(props: {
   language();
   const p = palette();
   const groups: Card["section"][] = ["this_device", "online", "offline"];
-  const hasExit = props.cards.some(
-    (card) => card.section !== "offline" && (card.status?.speaker.icon === "exit" || card.status?.speaker.configuredMode === "receiver"),
+  const hasExit = computed(() =>
+    props.cards.some(
+      (card) => card.section !== "offline" && (card.status?.speaker.icon === "exit" || card.status?.speaker.configuredMode === "receiver"),
+    ),
   );
   return (
     <View style={{ gap: props.collapsed ? 4 : 14, paddingBottom: 12 }}>
@@ -113,7 +115,7 @@ export function DeviceList(props: {
                 <DeviceContext card={card} onLeave={props.onLeave}>
                   <DeviceRow
                     card={card}
-                    hasExit={hasExit}
+                    hasExit={hasExit()}
                     selected={props.selected === card.device}
                     collapsed={props.collapsed}
                     onSelect={() => props.onSelect(card.device)}
@@ -243,8 +245,8 @@ function DeviceRow(props: {
   const p = palette();
   const card = props.card;
   const offline = card.section === "offline";
-  const selected = props.selected && !props.collapsed;
-  const knock = selected ? p.wellHi : p.surface;
+  const isSelected = () => props.selected && !props.collapsed;
+  const knock = () => (isSelected() ? p.wellHi : p.surface);
   const mouse = shareTone(card.status?.mouse.icon ?? card.status?.mouse.configuredMode);
   const keyboard = shareTone(card.status?.keyboard.icon ?? card.status?.keyboard.configuredMode);
   const speaker = speakerView(card, props.hasExit);
@@ -253,16 +255,16 @@ function DeviceRow(props: {
   const game = !offline && !!card.status?.game?.active && (cursor === "local" || cursor === "locked");
   const incompatible = offline && card.connection?.reason === "protocol_incompatible";
   const inputBacklog = !offline && !!card.pause?.paused && card.pause.reason === "input_backlog";
-  const hiddenScreens = !offline && (
+  const hiddenScreens = () => !offline && (
     card.status?.screen.icon === "disabled"
     || screens().some((screen) => screen.key.device === card.device && screen.hidden)
   );
   const accessibilityMissing = !offline && card.status?.accessibilityGranted === false;
   const logo = osLogoSize(card.os, card.logo, offline);
   const mobile = isMobileOs(card.os);
-  const exitName = exitDeviceName(cards(), card);
-  const showSpeakerVol = selected && !offline && hasSpeakerVolume(card);
-  const showMicVol = selected && !offline && card.status?.microphone.mode === "source";
+  const exitName = () => exitDeviceName(cards(), card);
+  const showSpeakerVol = () => isSelected() && !offline && hasSpeakerVolume(card);
+  const showMicVol = () => isSelected() && !offline && card.status?.microphone.mode === "source";
 
   return (
     <View
@@ -284,18 +286,18 @@ function DeviceRow(props: {
         onPress={offline ? undefined : props.onSelect}
       >
         <View class="relative h-6 w-6 items-center justify-center" style={{ flexShrink: 0 }}>
-          <Image src={osLogo(card.os, p, { logo: card.logo, offline, knock })} style={logo} />
+          <Image src={osLogo(card.os, p, { logo: card.logo, offline, knock: knock() })} style={logo} />
           {game ? (
-            <Image src={gameMark(knock, p.accent)} style={{ position: "absolute", width: 17, height: 17, right: -8, top: -8 }} />
+            <Image src={gameMark(knock(), p.accent)} style={{ position: "absolute", width: 17, height: 17, right: -8, top: -8 }} />
           ) : cursor === "local" || cursor === "locked" ? (
-            <Image src={cursor === "locked" ? lockedCursorIcon(knock, p.accent) : cursorIcon(p.accent)} style={{ position: "absolute", width: 15, height: 15, right: -6, top: -6 }} />
+            <Image src={cursor === "locked" ? lockedCursorIcon(knock(), p.accent) : cursorIcon(p.accent)} style={{ position: "absolute", width: 15, height: 15, right: -6, top: -6 }} />
           ) : null}
           {incompatible ? (
-            <PopBadge src={upgradeMark(p, knock)} width={15} height={15} right={-8} bottom={-7} />
+            <PopBadge src={upgradeMark(p, knock())} width={15} height={15} right={-8} bottom={-7} />
           ) : card.pause?.paused ? (
-            <PopBadge src={pauseMark(p.danger, knock)} width={16} height={16} right={-7} bottom={-6} />
+            <PopBadge src={pauseMark(p.danger, knock())} width={16} height={16} right={-7} bottom={-6} />
           ) : props.collapsed && !card.isSelf ? (
-            <CollapsedSignalBadge card={card} offline={offline} knock={knock} />
+            <CollapsedSignalBadge card={card} offline={offline} knock={knock()} />
           ) : null}
         </View>
 
@@ -308,7 +310,7 @@ function DeviceRow(props: {
               >
                 {card.name}
               </Text>
-              {hiddenScreens ? (
+              {hiddenScreens() ? (
                 <View class="h-3.5 w-3.5 items-center justify-center" tooltip={tipBox(tr("已隐藏屏幕"))}>
                   <Image src={hiddenEyeIcon(p.text3)} style={{ width: 14, height: 14 }} />
                 </View>
@@ -347,7 +349,7 @@ function DeviceRow(props: {
                       glyph={mouseGlyph(toneColor(mouse, p))}
                       color={toneColor(mouse, p)}
                       mark={mouse === "good" ? "wifi" : mouse === "bad" ? "ban" : mouse === "warn" ? "warning" : undefined}
-                      knock={knock}
+                      knock={knock()}
                       label={tr("鼠标")}
                       tooltip={mouse === "good" ? tr("鼠标：共享") : mouse === "bad" ? tr("鼠标：禁用") : mouse === "warn" ? tr("鼠标：不可用") : tr("鼠标：本地")}
                       onSingle={mouse === "warn" ? undefined : () => props.onToggle("mouse")}
@@ -356,7 +358,7 @@ function DeviceRow(props: {
                       glyph={keyboardGlyph(toneColor(keyboard, p))}
                       color={toneColor(keyboard, p)}
                       mark={keyboard === "good" ? "wifi" : keyboard === "bad" ? "ban" : keyboard === "warn" ? "warning" : undefined}
-                      knock={knock}
+                      knock={knock()}
                       label={tr("键盘")}
                       tooltip={keyboard === "good" ? tr("键盘：共享") : keyboard === "bad" ? tr("键盘：禁用") : keyboard === "warn" ? tr("键盘：不可用") : tr("键盘：本地")}
                       onSingle={keyboard === "warn" ? undefined : () => props.onToggle("keyboard")}
@@ -367,9 +369,9 @@ function DeviceRow(props: {
                   glyph={speakerGlyph(toneColor(speaker.tone, p), speaker.waves, speaker.muted)}
                   color={toneColor(speaker.tone, p)}
                   mark={speaker.mark}
-                  knock={knock}
+                  knock={knock()}
                   label={speaker.label}
-                  tooltip={audioTooltipLines(card, "speaker", exitName)}
+                  tooltip={audioTooltipLines(card, "speaker", exitName())}
                   allowDouble
                   onSingle={speaker.tone === "warn" ? undefined : () => props.onSpeaker("single")}
                   onDouble={speaker.tone === "warn" ? undefined : () => props.onSpeaker("double")}
@@ -378,9 +380,9 @@ function DeviceRow(props: {
                   glyph={micGlyph(toneColor(mic.tone, p))}
                   color={toneColor(mic.tone, p)}
                   mark={mic.mark}
-                  knock={knock}
+                  knock={knock()}
                   label={tr("麦克风：{0}", mic.label)}
-                  tooltip={audioTooltipLines(card, "microphone", exitName)}
+                  tooltip={audioTooltipLines(card, "microphone", exitName())}
                   offsetX={-2.5}
                   allowDouble
                   onSingle={mic.tone === "warn" ? undefined : () => props.onMicrophone("single")}
@@ -396,12 +398,12 @@ function DeviceRow(props: {
         ) : null}
       </View>
 
-      {showSpeakerVol ? (
+      {showSpeakerVol() ? (
         <RiseWrap marginTop={12}>
           <VolumeRow card={card} />
         </RiseWrap>
       ) : null}
-      {showMicVol ? (
+      {showMicVol() ? (
         <RiseWrap marginTop={10}>
           <VolumeRow card={card} microphone />
         </RiseWrap>
@@ -439,7 +441,7 @@ function ShareGlyph(props: {
     </>
   );
 
-  const baseStyle = {
+  const baseStyle = () => ({
     width: 18,
     height: 18,
     transform: [
@@ -447,13 +449,13 @@ function ShareGlyph(props: {
       { scale: pressed() ? 0.9 : 1 },
     ],
     ...trEase("transform", DUR[1], "out"),
-  };
+  });
 
   if (!props.onSingle) {
     return (
       <View
         class="relative"
-        style={baseStyle}
+        style={baseStyle()}
         accessibilityLabel={props.label}
         tooltip={tipBox(props.tooltip)}
       >
@@ -465,7 +467,7 @@ function ShareGlyph(props: {
   return (
     <Button
       class="relative items-center justify-center rounded-full"
-      style={baseStyle}
+      style={baseStyle()}
       accessibilityLabel={props.label}
       tooltip={tipBox(props.tooltip)}
       onMouseEnter={() => hovered.set(true)}
@@ -516,20 +518,20 @@ export function VolumeRow(props: {
   const mic = card.status?.microphone;
 
   const draftKey = `${card.device}:${isMic ? "mic" : "spk"}`;
-  const liveDraft = localVolumeDraft()[draftKey];
+  const liveDraft = () => localVolumeDraft()[draftKey];
 
   const volume = isMic ? (mic?.forwarding?.volumePercent ?? 0) : sp.volume;
   const muted = isMic ? !!mic?.forwarding?.muted : sp.muted;
   const canSet = isMic ? !!mic?.controlsToken : sp.canSetVolume;
   const max = isMic ? 200 : sp.max;
   const accentTone = isMic || sp.isExit;
-  const fillColor = accentTone ? p.accent : p.success;
-  const fillActive = accentTone ? withAlpha(p.accent, 0.86) : withAlpha(p.success, 0.86);
-  const onColor = accentTone ? p.volOn : "#FFFFFF";
+  const fillColor = () => (accentTone ? p.accent : p.success);
+  const fillActive = () => (accentTone ? withAlpha(p.accent, 0.86) : withAlpha(p.success, 0.86));
+  const onColor = () => (accentTone ? p.volOn : "#FFFFFF");
   const disabled = !!props.disabled || !canSet;
 
-  const shownVolume = Math.max(0, Math.min(max, liveDraft ?? volume));
-  const ratio = max > 0 ? shownVolume / max : 0;
+  const shownVolume = () => Math.max(0, Math.min(max, liveDraft() ?? volume));
+  const ratio = () => (max > 0 ? shownVolume() / max : 0);
 
   const widthSig = signal(180);
   const dragging = signal(false);
@@ -555,8 +557,8 @@ export function VolumeRow(props: {
   const toggleMute = () => {
     if (disabled) return;
     const callPromise = isMic
-      ? setMicrophoneVolume(card, shownVolume, !muted)
-      : setSpeakerVolume(card, shownVolume, !muted);
+      ? setMicrophoneVolume(card, shownVolume(), !muted)
+      : setSpeakerVolume(card, shownVolume(), !muted);
     void callPromise.catch(fail);
   };
 
@@ -578,7 +580,7 @@ export function VolumeRow(props: {
       >
         <View class="relative" style={{ width: iconSize, height: iconSize }}>
           <Image
-            src={isMic ? micGlyph(muted ? p.text2 : fillColor, iconSize) : speakerGlyph(muted ? p.text2 : fillColor, 3, muted, iconSize)}
+            src={isMic ? micGlyph(muted ? p.text2 : fillColor(), iconSize) : speakerGlyph(muted ? p.text2 : fillColor(), 3, muted, iconSize)}
             style={{ width: iconSize, height: iconSize }}
           />
           {muted ? (
@@ -622,7 +624,7 @@ export function VolumeRow(props: {
           const delta = -(Math.abs(event.delta.y) >= Math.abs(event.delta.x) ? event.delta.y : event.delta.x);
           if (!delta) return;
           const step = event.modifiers.shift ? 10 : 1;
-          const next = Math.max(0, Math.min(max, shownVolume + Math.sign(delta) * step));
+          const next = Math.max(0, Math.min(max, shownVolume() + Math.sign(delta) * step));
           setDraft(null);
           void (isMic ? setMicrophoneVolume(card, next, muted) : setSpeakerVolume(card, next, muted)).catch(fail);
         }}
@@ -630,12 +632,12 @@ export function VolumeRow(props: {
           if (disabled) return;
           const step = event.modifiers.shift ? 10 : 1;
           const map: Record<string, number> = {
-            ArrowRight: shownVolume + step,
-            ArrowUp: shownVolume + step,
-            ArrowLeft: shownVolume - step,
-            ArrowDown: shownVolume - step,
-            PageUp: shownVolume + 10,
-            PageDown: shownVolume - 10,
+            ArrowRight: shownVolume() + step,
+            ArrowUp: shownVolume() + step,
+            ArrowLeft: shownVolume() - step,
+            ArrowDown: shownVolume() - step,
+            PageUp: shownVolume() + 10,
+            PageDown: shownVolume() - 10,
             Home: 0,
             End: max,
           };
@@ -648,28 +650,28 @@ export function VolumeRow(props: {
         <View
           class="absolute inset-0"
           style={{
-            backgroundColor: muted ? p.well2 : dragging() ? fillActive : fillColor,
+            backgroundColor: muted ? p.well2 : dragging() ? fillActive() : fillColor(),
             borderRadius: 999,
-            clipPath: `inset(0 ${Math.max(0, 100 - ratio * 100).toFixed(2)}% 0 0 round 999px)`,
+            clipPath: `inset(0 ${Math.max(0, 100 - ratio() * 100).toFixed(2)}% 0 0 round 999px)`,
             ...(dragging() ? {} : trSpring("clip-path", "default")),
           }}
         />
         <View class="absolute inset-0 justify-center" style={{ paddingLeft: 10 }}>
           <Text class="font-mono text-[12px] font-medium" style={{ color: p.text2 }}>
-            {shownVolume}%
+            {shownVolume()}%
           </Text>
         </View>
-        {!muted && ratio > 0 ? (
+        {!muted && ratio() > 0 ? (
           <View
             class="absolute inset-0 justify-center"
             style={{
               paddingLeft: 10,
-              clipPath: `inset(0 ${Math.max(0, 100 - ratio * 100).toFixed(2)}% 0 0)`,
+              clipPath: `inset(0 ${Math.max(0, 100 - ratio() * 100).toFixed(2)}% 0 0)`,
               ...(dragging() ? {} : trSpring("clip-path", "default")),
             }}
           >
-            <Text class="font-mono text-[12px] font-medium" style={{ color: onColor }}>
-              {shownVolume}%
+            <Text class="font-mono text-[12px] font-medium" style={{ color: onColor() }}>
+              {shownVolume()}%
             </Text>
           </View>
         ) : null}

@@ -14,7 +14,7 @@ import {
   motionMode, prefs, profiles, proxyCacheBytes, quality, received, refresh, report, saveInput, savePrefs, savePresentation,
   screens, selfId, transform, update, version,
 } from "./state";
-import { ACCENT_SWATCHES, chartColors, motionScale, palette, switchStyles, withAlpha } from "./theme";
+import { ACCENT_SWATCHES, accentHexSignal, chartColors, motionScale, palette, switchStyles, withAlpha } from "./theme";
 import { toast } from "./toast";
 
 export interface SettingsSectionMeta {
@@ -429,101 +429,105 @@ function QualityTable(props: {
   onSolo: (id: string) => void;
 }) {
   const p = palette();
-  const colors = chartColors(p);
+  const colors = computed(() => chartColors(p));
   const stats = (peer: any) => (props.span === 300 ? { ...peer, ...peer.stats_5m } : peer);
   const shown = computed(() => shownIds(props.peers.map(seriesId), props.visible));
 
-  return (props.peers.length || props.localOutput) ? (
-    <Scroll horizontal class="w-full">
-      <View class="min-w-[620px]">
-        <View class="flex-row items-center py-2" style={{ borderBottomWidth: 1, borderBottomColor: p.line }}>
-          <View class="min-w-[160px] flex-1 pl-10">
-            <Text class="text-[12px]" style={{ color: p.text3 }}>{tr("设备名称")}</Text>
-          </View>
-          {props.audio ? (
-            <>
-              <Cell width={78} muted>{tr("平均缓冲")}</Cell>
-              <Cell width={88} muted>{tr("编码码率")}</Cell>
-              <Cell width={52} muted>{tr("中断")}</Cell>
-              <Cell width={78} muted>{tr("补音时长")}</Cell>
-              <Cell width={60} muted>{tr("迟到包")}</Cell>
-              <Cell width={60} align="right" muted>{tr("不连续")}</Cell>
-            </>
-          ) : (
-            <>
-              <Cell width={84} muted>{tr("当前延迟")}</Cell>
-              <Cell width={78} muted>P50</Cell>
-              <Cell width={78} muted>P90</Cell>
-              <Cell width={78} muted>P99</Cell>
-              <Cell width={116} align="left" muted>{tr("路径")}</Cell>
-            </>
-          )}
-        </View>
-        {props.peers.map((peer: any, index: number) => {
-          const row = stats(peer);
-          const kind = peer.kind as string | undefined;
-          const id = seriesId(peer);
-          const name = kind === "microphone" ? tr("{0} · 麦克风", peer.name) : kind === "speaker" ? tr("{0} · 扬声器", peer.name) : peer.name;
-          const hidden = props.visible != null && !props.visible.includes(id);
-          const solo = shown().length === 1 && shown()[0] === id;
-          return (
+  return (
+    <View class="w-full">
+      {(props.peers.length || props.localOutput) ? (
+        <Scroll horizontal class="w-full">
+          <View class="min-w-[620px]">
             <View class="flex-row items-center py-2" style={{ borderBottomWidth: 1, borderBottomColor: p.line }}>
-              <View class="min-w-[160px] flex-1 flex-row items-center gap-2 pl-2">
-                <Button
-                  class="h-7 w-7 items-center justify-center rounded-md"
-                  style={{ backgroundColor: solo ? p.well2 : "transparent" }}
-                  accessibilityLabel={solo ? tr("显示所有设备的曲线") : tr("只显示 {0} 的曲线", name)}
-                  onPress={() => props.onSolo(id)}
-                >
-                  <View class="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: colors[index % colors.length], opacity: hidden ? 0.35 : 1 }} />
-                </Button>
-                <Button
-                  class="min-w-0 flex-1 items-start"
-                  accessibilityLabel={hidden ? tr("显示 {0} 的曲线", name) : tr("隐藏 {0} 的曲线", name)}
-                  onPress={() => props.onToggle(id)}
-                >
-                  <Text class="line-clamp-1 text-[12px]" style={{ color: p.text, opacity: hidden ? 0.4 : 1 }}>{name}</Text>
-                </Button>
+              <View class="min-w-[160px] flex-1 pl-10">
+                <Text class="text-[12px]" style={{ color: p.text3 }}>{tr("设备名称")}</Text>
               </View>
               {props.audio ? (
                 <>
-                  <Cell width={78}>{chartMs(row.buffer_avg_ms)}</Cell>
-                  <Cell width={88}>{row.bitrate_kbps == null ? "—" : `${Number(row.bitrate_kbps).toFixed(2)} kbps`}</Cell>
-                  <Cell width={52}>{String(row.interruptions ?? 0)}</Cell>
-                  <Cell width={78}>{row.concealed_ms == null ? "—" : `${Number(row.concealed_ms).toFixed(2)} ms`}</Cell>
-                  <Cell width={60}>{String(row.late_packets ?? 0)}</Cell>
-                  <Cell width={60} align="right">{String(row.discontinuities ?? 0)}</Cell>
+                  <Cell width={78} muted>{tr("平均缓冲")}</Cell>
+                  <Cell width={88} muted>{tr("编码码率")}</Cell>
+                  <Cell width={52} muted>{tr("中断")}</Cell>
+                  <Cell width={78} muted>{tr("补音时长")}</Cell>
+                  <Cell width={60} muted>{tr("迟到包")}</Cell>
+                  <Cell width={60} align="right" muted>{tr("不连续")}</Cell>
                 </>
               ) : (
                 <>
-                  <Cell width={84}>{chartMs(peer.current_ms)}</Cell>
-                  <Cell width={78}>{chartMs(row.p50_ms)}</Cell>
-                  <Cell width={78}>{chartMs(row.p90_ms)}</Cell>
-                  <Cell width={78}>{chartMs(row.p99_ms)}</Cell>
-                  <Cell width={116} align="left">
-                    {peer.path?.type === "relay" ? tr("经 {0} 中转", peer.path.via_name) : tr("直连")}
-                  </Cell>
+                  <Cell width={84} muted>{tr("当前延迟")}</Cell>
+                  <Cell width={78} muted>P50</Cell>
+                  <Cell width={78} muted>P90</Cell>
+                  <Cell width={78} muted>P99</Cell>
+                  <Cell width={116} align="left" muted>{tr("路径")}</Cell>
                 </>
               )}
             </View>
-          );
-        })}
-        {props.audio && props.localOutput ? (
-          <View class="flex-row items-center py-2" style={{ borderBottomWidth: 1, borderBottomColor: p.line }}>
-            <View class="min-w-[160px] flex-1 pl-10">
-              <Text class="text-[12px]" style={{ color: p.text2 }}>{tr("本机处理")}</Text>
-            </View>
-            <Cell width={78}>{chartMs(props.localOutput.buffer_avg_ms)}</Cell>
-            <Cell width={88}>—</Cell>
-            <Cell width={52}>{String(props.localOutput.interruptions ?? 0)}</Cell>
-            <Cell width={78}>{props.localOutput.concealed_ms == null ? "—" : `${Number(props.localOutput.concealed_ms).toFixed(2)} ms`}</Cell>
-            <Cell width={60}>—</Cell>
-            <Cell width={60} align="right">{String(props.localOutput.discontinuities ?? 0)}</Cell>
+            {props.peers.map((peer: any, index: number) => {
+              const row = stats(peer);
+              const kind = peer.kind as string | undefined;
+              const id = seriesId(peer);
+              const name = kind === "microphone" ? tr("{0} · 麦克风", peer.name) : kind === "speaker" ? tr("{0} · 扬声器", peer.name) : peer.name;
+              const hidden = props.visible != null && !props.visible.includes(id);
+              const solo = shown().length === 1 && shown()[0] === id;
+              return (
+                <View class="flex-row items-center py-2" style={{ borderBottomWidth: 1, borderBottomColor: p.line }}>
+                  <View class="min-w-[160px] flex-1 flex-row items-center gap-2 pl-2">
+                    <Button
+                      class="h-7 w-7 items-center justify-center rounded-md"
+                      style={{ backgroundColor: solo ? p.well2 : "transparent" }}
+                      accessibilityLabel={solo ? tr("显示所有设备的曲线") : tr("只显示 {0} 的曲线", name)}
+                      onPress={() => props.onSolo(id)}
+                    >
+                      <View class="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: colors()[index % colors().length], opacity: hidden ? 0.35 : 1 }} />
+                    </Button>
+                    <Button
+                      class="min-w-0 flex-1 items-start"
+                      accessibilityLabel={hidden ? tr("显示 {0} 的曲线", name) : tr("隐藏 {0} 的曲线", name)}
+                      onPress={() => props.onToggle(id)}
+                    >
+                      <Text class="line-clamp-1 text-[12px]" style={{ color: p.text, opacity: hidden ? 0.4 : 1 }}>{name}</Text>
+                    </Button>
+                  </View>
+                  {props.audio ? (
+                    <>
+                      <Cell width={78}>{chartMs(row.buffer_avg_ms)}</Cell>
+                      <Cell width={88}>{row.bitrate_kbps == null ? "—" : `${Number(row.bitrate_kbps).toFixed(2)} kbps`}</Cell>
+                      <Cell width={52}>{String(row.interruptions ?? 0)}</Cell>
+                      <Cell width={78}>{row.concealed_ms == null ? "—" : `${Number(row.concealed_ms).toFixed(2)} ms`}</Cell>
+                      <Cell width={60}>{String(row.late_packets ?? 0)}</Cell>
+                      <Cell width={60} align="right">{String(row.discontinuities ?? 0)}</Cell>
+                    </>
+                  ) : (
+                    <>
+                      <Cell width={84}>{chartMs(peer.current_ms)}</Cell>
+                      <Cell width={78}>{chartMs(row.p50_ms)}</Cell>
+                      <Cell width={78}>{chartMs(row.p90_ms)}</Cell>
+                      <Cell width={78}>{chartMs(row.p99_ms)}</Cell>
+                      <Cell width={116} align="left">
+                        {peer.path?.type === "relay" ? tr("经 {0} 中转", peer.path.via_name) : tr("直连")}
+                      </Cell>
+                    </>
+                  )}
+                </View>
+              );
+            })}
+            {props.audio && props.localOutput ? (
+              <View class="flex-row items-center py-2" style={{ borderBottomWidth: 1, borderBottomColor: p.line }}>
+                <View class="min-w-[160px] flex-1 pl-10">
+                  <Text class="text-[12px]" style={{ color: p.text2 }}>{tr("本机处理")}</Text>
+                </View>
+                <Cell width={78}>{chartMs(props.localOutput.buffer_avg_ms)}</Cell>
+                <Cell width={88}>—</Cell>
+                <Cell width={52}>{String(props.localOutput.interruptions ?? 0)}</Cell>
+                <Cell width={78}>{props.localOutput.concealed_ms == null ? "—" : `${Number(props.localOutput.concealed_ms).toFixed(2)} ms`}</Cell>
+                <Cell width={60}>—</Cell>
+                <Cell width={60} align="right">{String(props.localOutput.discontinuities ?? 0)}</Cell>
+              </View>
+            ) : null}
           </View>
-        ) : null}
-      </View>
-    </Scroll>
-  ) : null;
+        </Scroll>
+      ) : null}
+    </View>
+  );
 }
 
 function mappedName(value: string) {
@@ -573,39 +577,31 @@ function tip(label: string) {
 
 function HighlightText(props: { text: string; query: string; color: string; size?: number; weight?: string; lineHeight?: number }) {
   const p = palette();
-  const q = props.query.trim();
-  if (!q) {
-    return (
-      <Text
-        style={{
-          color: props.color,
-          fontSize: props.size ?? 14,
-          fontWeight: (props.weight ?? "400") as any,
-          lineHeight: props.lineHeight,
-        }}
-      >
-        {props.text}
-      </Text>
-    );
-  }
-  const lower = props.text.toLowerCase();
-  const ql = q.toLowerCase();
-  const idx = lower.indexOf(ql);
-  if (idx < 0) {
-    return (
-      <Text style={{ color: props.color, fontSize: props.size ?? 14, fontWeight: (props.weight ?? "400") as any, lineHeight: props.lineHeight }}>
-        {props.text}
-      </Text>
-    );
-  }
-  const before = props.text.slice(0, idx);
-  const match = props.text.slice(idx, idx + q.length);
-  const after = props.text.slice(idx + q.length);
   return (
-    <Text style={{ color: props.color, fontSize: props.size ?? 14, fontWeight: (props.weight ?? "400") as any, lineHeight: props.lineHeight }}>
-      {before}
-      <Text style={{ backgroundColor: p.accentTint, color: p.accentText }}>{match}</Text>
-      {after}
+    <Text
+      style={{
+        color: props.color,
+        fontSize: props.size ?? 14,
+        fontWeight: (props.weight ?? "400") as any,
+        lineHeight: props.lineHeight,
+      }}
+    >
+      {(() => {
+        const q = props.query.trim();
+        if (!q) return props.text;
+        const idx = props.text.toLowerCase().indexOf(q.toLowerCase());
+        if (idx < 0) return props.text;
+        const before = props.text.slice(0, idx);
+        const match = props.text.slice(idx, idx + q.length);
+        const after = props.text.slice(idx + q.length);
+        return (
+          <>
+            {before}
+            <Text style={{ backgroundColor: p.accentTint, color: p.accentText }}>{match}</Text>
+            {after}
+          </>
+        );
+      })()}
     </Text>
   );
 }
@@ -683,12 +679,12 @@ function StackRow(props: { label: string; desc?: string; query?: string; childre
 
 function ThemedSwitch(props: { label?: string; checked: boolean; disabled?: boolean; onChange: (checked: boolean) => void }) {
   const p = palette();
-  const s = switchStyles(p, props.checked, !!props.disabled, motionScale(motionMode()));
+  const s = computed(() => switchStyles(p, props.checked, !!props.disabled, motionScale(motionMode())));
   return (
     <Switch
       class="h-[26px] w-[44px]"
-      trackStyle={s.trackStyle}
-      thumbStyle={s.thumbStyle}
+      trackStyle={s().trackStyle}
+      thumbStyle={s().thumbStyle}
       accessibilityLabel={props.label}
       checked={props.checked}
       disabled={props.disabled}
@@ -714,8 +710,8 @@ function Choice(props: {
   onChange: (value: string) => void;
 }) {
   const p = palette();
-  const anim = popupAnimProps();
-  const current = props.items.find((item) => item.value === props.value)?.title ?? props.value;
+  const anim = computed(popupAnimProps);
+  const current = computed(() => props.items.find((item) => item.value === props.value)?.title ?? props.value);
   return (
     <Row label={props.label} desc={props.desc} query={props.query}>
       <Select
@@ -729,10 +725,10 @@ function Choice(props: {
           backgroundColor: p.pop,
           padding: 6,
           boxShadow: p.popupShadow,
-          ...anim.transition,
+          ...anim().transition,
         }}
-        popupStartingStyle={anim.popupStartingStyle}
-        popupEndingStyle={anim.popupEndingStyle}
+        popupStartingStyle={anim().popupStartingStyle}
+        popupEndingStyle={anim().popupEndingStyle}
         listStyle={{ gap: 2 }}
         itemClass="rounded-[12px]"
         itemStyle={{
@@ -746,7 +742,7 @@ function Choice(props: {
         empty={<Text class="px-3 py-2 text-[13px]" style={{ color: p.text3 }}>{tr("无选项")}</Text>}
         trigger={
           <View class="w-full flex-row items-center justify-between gap-2">
-            <Text class="text-[13px]" style={{ color: p.text }}>{current}</Text>
+            <Text class="text-[13px]" style={{ color: p.text }}>{current()}</Text>
             <Image src={uiIcon("chevron-down", p.text2, 12)} style={{ width: 12, height: 12 }} />
           </View>
         }
@@ -770,15 +766,14 @@ function Segmented(props: {
     <Row label={props.label} desc={props.desc} query={props.query}>
       <View class="flex-row rounded-full" style={{ backgroundColor: p.well, padding: 3 }}>
         {props.items.map((item) => {
-          const on = props.value === item.value;
           const pressed = signal(false);
           return (
             <Button
               class="h-[26px] flex-row items-center justify-center gap-1.5 rounded-full px-3"
               style={{
-                backgroundColor: on ? p.raised : "transparent",
-                borderWidth: on ? 1 : 0,
-                borderColor: on ? p.line : "transparent",
+                backgroundColor: props.value === item.value ? p.raised : "transparent",
+                borderWidth: props.value === item.value ? 1 : 0,
+                borderColor: props.value === item.value ? p.line : "transparent",
                 transform: [{ scale: pressed() ? 0.93 : 1 }],
                 ...trEase("background-color, border-color, transform", DUR[2], "out"),
               }}
@@ -787,8 +782,8 @@ function Segmented(props: {
               onMouseLeave={() => pressed.set(false)}
               onPress={() => props.onChange(item.value)}
             >
-              {item.icon ? <Image src={item.icon(on ? p.text : p.text2)} style={{ width: 15, height: 15 }} /> : null}
-              <Text class="text-[13px]" style={{ color: on ? p.text : p.text2 }}>{item.title}</Text>
+              {item.icon ? <Image src={item.icon(props.value === item.value ? p.text : p.text2)} style={{ width: 15, height: 15 }} /> : null}
+              <Text class="text-[13px]" style={{ color: props.value === item.value ? p.text : p.text2 }}>{item.title}</Text>
             </Button>
           );
         })}
@@ -868,7 +863,7 @@ function normalizeHotkeyEvent(event: { key: string; modifiers?: any }, single: b
 async function loadExtras() {
   received.set(await call<any>("received_files_usage").catch(() => null));
   const rows = await call<any[]>("cache_usage", { device: null }).catch(() => []);
-  const self = rows.find((row) => row.device === selfId());
+  const self = Array.isArray(rows) ? rows.find((row) => row.device === selfId()) : null;
   cacheBytes.set(self?.usage?.total_bytes ?? null);
   proxyCacheBytes.set(self?.usage?.proxy_bytes ?? 0);
   autoUnlock.set(await call<any>("auto_unlock_status").catch(() => null));
@@ -945,14 +940,16 @@ function KeyCapDropdown(props: {
   onPick: (value: string) => void;
 }) {
   const p = palette();
-  const anim = popupAnimProps();
+  const anim = computed(popupAnimProps);
   const hovered = signal(false);
   const pressed = signal(false);
-  const options = keymapTarget() === "macos"
-    ? ["control", "option", "command", "shift", "caps", "none"]
-    : ["ctrl", "win", "alt", "shift", "caps", "none"];
+  const options = computed(() =>
+    keymapTarget() === "macos"
+      ? ["control", "option", "command", "shift", "caps", "none"]
+      : ["ctrl", "win", "alt", "shift", "caps", "none"],
+  );
 
-  const cap = (
+  const renderCap = () => (
     <View
       class="h-[58px] justify-between rounded-[7px] px-2 py-1.5"
       style={{
@@ -971,57 +968,58 @@ function KeyCapDropdown(props: {
     </View>
   );
 
-  if (!props.custom) return cap;
-
   return (
-    <Menu
-      offset={6}
-      popupStyle={menuPopupStyle()}
-      popupStartingStyle={anim.popupStartingStyle}
-      popupEndingStyle={anim.popupEndingStyle}
-      trigger={
-        <Button
-          class="rounded-[7px]"
-          onMouseEnter={() => hovered.set(true)}
-          onMouseLeave={() => { hovered.set(false); pressed.set(false); }}
-          onPressDown={() => pressed.set(true)}
-          onPressUp={() => pressed.set(false)}
+    <View>
+      {props.custom ? (
+        <Menu
+          offset={6}
+          popupStyle={menuPopupStyle()}
+          popupStartingStyle={anim().popupStartingStyle}
+          popupEndingStyle={anim().popupEndingStyle}
+          trigger={
+            <Button
+              class="rounded-[7px]"
+              onMouseEnter={() => hovered.set(true)}
+              onMouseLeave={() => { hovered.set(false); pressed.set(false); }}
+              onPressDown={() => pressed.set(true)}
+              onPressUp={() => pressed.set(false)}
+            >
+              {renderCap()}
+            </Button>
+          }
         >
-          {cap}
-        </Button>
-      }
-    >
-      {options.map((opt) => (
-        <MenuItem
-          class="h-8 flex-row items-center justify-between gap-3 rounded-[10px] px-2.5"
-          onSelect={() => props.onPick(opt)}
-        >
-          <Text class="text-[13px]" style={{ color: p.text }}>{mappedName(opt)}</Text>
-          {props.mapped === opt ? <Text style={{ color: p.accent }}>✓</Text> : null}
-        </MenuItem>
-      ))}
-    </Menu>
+          {options().map((opt) => (
+            <MenuItem
+              class="h-8 flex-row items-center justify-between gap-3 rounded-[10px] px-2.5"
+              onSelect={() => props.onPick(opt)}
+            >
+              <Text class="text-[13px]" style={{ color: p.text }}>{mappedName(opt)}</Text>
+              {props.mapped === opt ? <Text style={{ color: p.accent }}>✓</Text> : null}
+            </MenuItem>
+          ))}
+        </Menu>
+      ) : renderCap()}
+    </View>
   );
 }
 
 export function SettingsPage(props: { query: string; section?: string; onAbout: () => void; onBlocklist: () => void; onOnboarding: () => void }) {
   language();
   const p = palette();
-  const colors = chartColors(p);
-  const q = props.query;
-  const matchedSections = searchSettingsSections(q);
-  const show = (title: string) => matchedSections.has(title);
+  const colors = computed(() => chartColors(p));
+  const q = () => props.query;
+  const matchedSections = computed(() => searchSettingsSections(q()));
+  const show = (title: string) => matchedSections().has(title);
 
-  const local = prefs() ?? {};
-  const keys = input() ?? {};
-  diagnostics();
-  const clip = clipboard() ?? {};
-  const sound = audio() ?? {};
-  const contacts = keys.contacts_injection_available === true;
-  const arrangement = profiles()?.devices?.find((item: any) => item.device === selfId());
-  const outputs = sound.devices?.find(() => true)?.outputs ?? sound.outputs ?? [];
-  const micInputs = sound.microphone_inputs ?? [];
-  const hotkeys = keys.hotkeys ?? [];
+  const local = () => prefs() ?? {};
+  const keys = () => input() ?? {};
+  const clip = () => clipboard() ?? {};
+  const sound = () => audio() ?? {};
+  const contacts = () => keys().contacts_injection_available === true;
+  const arrangement = computed(() => profiles()?.devices?.find((item: any) => item.device === selfId()));
+  const outputs = computed(() => sound().devices?.find(() => true)?.outputs ?? sound().outputs ?? []);
+  const micInputs = computed(() => sound().microphone_inputs ?? []);
+  const hotkeys = computed(() => keys().hotkeys ?? []);
 
   effect(() => {
     void loadExtras();
@@ -1041,31 +1039,35 @@ export function SettingsPage(props: { query: string; section?: string; onAbout: 
     ["move_pointer_next", "切换指针位置", "把指针移动到在线列表中的下一台设备"],
   ] as const;
 
-  const deviceRows = hotkeys
-    .filter((item: any) => item.action === "move_pointer_to" && item.device)
-    .map((item: any) => {
-      const name = cards().find((card) => card.device === item.device)?.name ?? item.device;
-      return { action: `move:${item.device}`, device: item.device, label: tr("将指针移动到 {0}", name), desc: tr("把指针移动到这台设备的屏幕"), hotkey: item };
-    });
+  const deviceRows = computed(() =>
+    hotkeys()
+      .filter((item: any) => item.action === "move_pointer_to" && item.device)
+      .map((item: any) => {
+        const name = cards().find((card) => card.device === item.device)?.name ?? item.device;
+        return { action: `move:${item.device}`, device: item.device, label: tr("将指针移动到 {0}", name), desc: tr("把指针移动到这台设备的屏幕"), hotkey: item };
+      }),
+  );
 
-  const profileHotkeys = hotkeys.filter((item: any) => item.action === "switch_layout_profile");
-  const allProfiles = profiles()?.profiles ?? [];
+  const profileHotkeys = computed(() => hotkeys().filter((item: any) => item.action === "switch_layout_profile"));
+  const allProfiles = computed(() => profiles()?.profiles ?? []);
   const takenProfileNames = (excludeId?: string) =>
-    allProfiles
+    allProfiles()
       .filter((item: any) => item.id !== excludeId)
       .map((item: any) => (typeof item.name === "string" ? item.name : item.name?.value ?? ""))
       .filter(Boolean);
 
-  const curPreset = readPreset(transform(), keymapTarget());
-  const activeKeyMap = curPreset === "custom" ? customMap() : feelMap(keymapTarget(), curPreset as Exclude<KeyPreset, "custom">);
-  const micStatus = micPlugin();
-  const autoUnlockInfo = autoUnlock();
+  const curPreset = computed(() => readPreset(transform(), keymapTarget()));
+  const activeKeyMap = computed(() =>
+    curPreset() === "custom" ? customMap() : feelMap(keymapTarget(), curPreset() as Exclude<KeyPreset, "custom">),
+  );
+  const micStatus = () => micPlugin();
+  const autoUnlockInfo = () => autoUnlock();
 
-  const noResults = matchedSections.size === 0;
+  const noResults = () => matchedSections().size === 0;
 
   return (
     <View class="mx-auto w-full max-w-[680px] gap-7 px-4 pb-10 pt-2" style={enterRise(6, 0, DUR[4]).style}>
-      {noResults ? (
+      {noResults() ? (
         <View class="items-center justify-center gap-2 py-20">
           <Image src={uiIcon("search", p.text3, 28)} style={{ width: 28, height: 28 }} />
           <Text class="text-[14px]" style={{ color: p.text3 }}>{tr("没有找到匹配的设置")}</Text>
@@ -1074,31 +1076,31 @@ export function SettingsPage(props: { query: string; section?: string; onAbout: 
 
       {show("通用") ? (
         <Section title={tr("通用")}>
-          {matches(q, "开机自动启动", "startup", "login") ? (
+          {matches(q(), "开机自动启动", "startup", "login") ? (
             <Toggle
               label={tr("开机自动启动")}
               desc={tr("登录系统后自动打开 Oink，在后台保持连接")}
-              query={q}
+              query={q()}
               checked={launch()?.state === "enabled" || launch()?.state === "requires_approval"}
               disabled={!launch() || launch()?.state === "unavailable"}
               onChange={(value) => { void call("set_launch_at_login", { enabled: value }).then(() => refresh()).catch(fail); }}
             />
           ) : null}
-          {matches(q, "在系统托盘展示", "tray") ? (
+          {matches(q(), "在系统托盘展示", "tray") ? (
             <Toggle
               label={tr("在系统托盘展示")}
               desc={tr("关掉窗口后，也能从任务栏右侧的托盘图标打开菜单和界面")}
-              query={q}
-              checked={local.show_status_icon !== false}
+              query={q()}
+              checked={local().show_status_icon !== false}
               onChange={(value) => { void savePrefs({ show_status_icon: value }).catch(fail); }}
             />
           ) : null}
-          {matches(q, "通知级别", "notification") ? (
+          {matches(q(), "通知级别", "notification") ? (
             <Choice
               label={tr("通知级别")}
               desc={tr("选择本机显示的通知详细程度")}
-              query={q}
-              value={local.notification_level ?? "default"}
+              query={q()}
+              value={local().notification_level ?? "default"}
               items={[
                 { value: "disabled", title: tr("notifications|禁用") },
                 { value: "minimal", title: tr("notifications|精简") },
@@ -1108,39 +1110,39 @@ export function SettingsPage(props: { query: string; section?: string; onAbout: 
               onChange={(value) => { void savePrefs({ notification_level: value }).catch(fail); }}
             />
           ) : null}
-          {matches(q, "其他设备活动时，保持屏幕常亮", "wake", "sleep") ? (
+          {matches(q(), "其他设备活动时，保持屏幕常亮", "wake", "sleep") ? (
             <Toggle
               label={tr("其他设备活动时，保持屏幕常亮")}
               desc={tr("在其他设备上操作时，本机不会因为闲置而熄屏、锁屏")}
-              query={q}
-              checked={!!keys.wake_displays_on_input}
+              query={q()}
+              checked={!!keys().wake_displays_on_input}
               onChange={(value) => { void saveInput({ wake_displays_on_input: value }).catch(fail); }}
             />
           ) : null}
-          {matches(q, "自动解锁本机", "unlock", "password") ? (
+          {matches(q(), "自动解锁本机", "unlock", "password") ? (
             <Row
               label={tr("自动解锁本机")}
-              query={q}
+              query={q()}
               desc={
                 <View class="mt-0.5 gap-1">
                   <Text class="text-[12.5px] leading-[1.4]" style={{ color: p.text2 }}>
                     {tr("本机锁定时，从其它设备移入指针，或其它设备开启“同步解锁其它设备”后被解锁时，自动解锁本机。需要输入登录密码，密码加密储存在本地。")}
                   </Text>
-                  {autoUnlockInfo?.enabled ? (
+                  {autoUnlockInfo()?.enabled ? (
                     <View class="flex-row items-center gap-1">
                       <Image src={uiIcon("check-circle", p.success, 14)} style={{ width: 14, height: 14 }} />
                       <Text class="text-[12px] font-medium" style={{ color: p.successText }}>{tr("已启用")}</Text>
                     </View>
-                  ) : autoUnlockInfo?.last_error ? (
+                  ) : autoUnlockInfo()?.last_error ? (
                     <View class="flex-row items-center gap-1">
                       <Image src={uiIcon("alert", p.danger, 14)} style={{ width: 14, height: 14 }} />
-                      <Text class="text-[12px]" style={{ color: p.dangerText }}>{String(autoUnlockInfo.last_error)}</Text>
+                      <Text class="text-[12px]" style={{ color: p.dangerText }}>{String(autoUnlockInfo().last_error)}</Text>
                     </View>
                   ) : null}
                 </View>
               }
             >
-              {autoUnlockInfo?.enabled ? (
+              {autoUnlockInfo()?.enabled ? (
                 <View class="flex-row items-center gap-2">
                   <SmallPill label={tr("修改密码")} onPress={() => unlockAsk.set("change")} />
                   <SmallPill label={tr("关闭")} onPress={() => { void call("disable_auto_unlock").then(() => loadExtras()).catch(fail); }} />
@@ -1148,50 +1150,50 @@ export function SettingsPage(props: { query: string; section?: string; onAbout: 
               ) : (
                 <SmallPill
                   label={tr("启用")}
-                  disabled={autoUnlockInfo?.hello_only}
-                  tooltip={autoUnlockInfo?.hello_only ? tr("当前账户仅启用了 Windows Hello，请先设置登录密码") : undefined}
+                  disabled={autoUnlockInfo()?.hello_only}
+                  tooltip={autoUnlockInfo()?.hello_only ? tr("当前账户仅启用了 Windows Hello，请先设置登录密码") : undefined}
                   onPress={() => unlockAsk.set("enable")}
                 />
               )}
             </Row>
           ) : null}
-          {matches(q, "同步解锁其它设备", "sync", "unlock") ? (
+          {matches(q(), "同步解锁其它设备", "sync", "unlock") ? (
             <Toggle
               label={tr("同步解锁其它设备")}
               desc={tr("本机解锁后，同时解锁已开启“自动解锁本机”的其它设备。")}
-              query={q}
-              checked={!!keys.sync_unlock_others}
+              query={q()}
+              checked={!!keys().sync_unlock_others}
               onChange={(value) => { void saveInput({ sync_unlock_others: value }).catch(fail); }}
             />
           ) : null}
-          {matches(q, "退出前确认", "quit", "exit") ? (
+          {matches(q(), "退出前确认", "quit", "exit") ? (
             <Toggle
               label={tr("退出前确认")}
               desc={tr("从主界面退出 Oink 时二次确认")}
-              query={q}
-              checked={local.confirm_quit !== false}
+              query={q()}
+              checked={local().confirm_quit !== false}
               onChange={(value) => { void savePrefs({ confirm_quit: value }).catch(fail); }}
             />
           ) : null}
-          {matches(q, "长按 Esc 5 秒暂停设备组共享", "esc", "emergency") ? (
+          {matches(q(), "长按 Esc 5 秒暂停设备组共享", "esc", "emergency") ? (
             <Toggle
               label={tr("长按 Esc 5 秒暂停设备组共享")}
               desc={tr("Oink 故障或找不到指针时，强制暂停共享")}
-              query={q}
-              checked={(keys.emergency_hold_ms ?? 0) > 0}
+              query={q()}
+              checked={(keys().emergency_hold_ms ?? 0) > 0}
               onChange={(value) => { void saveInput({ emergency_hold_ms: value ? 5000 : 0 }).catch(fail); }}
             />
           ) : null}
-          {matches(q, "屏蔽名单", "block") ? (
-            <Row label={tr("屏蔽名单")} desc={tr("名单里的设备发来的配对请求会被自动拒绝，也不会出现在附近设备里")} query={q}>
+          {matches(q(), "屏蔽名单", "block") ? (
+            <Row label={tr("屏蔽名单")} desc={tr("名单里的设备发来的配对请求会被自动拒绝，也不会出现在附近设备里")} query={q()}>
               <SmallPill label={tr("管理")} onPress={props.onBlocklist} />
             </Row>
           ) : null}
-          {matches(q, "当前版本", "version", "update", "检查更新") ? (
+          {matches(q(), "当前版本", "version", "update", "检查更新") ? (
             <Row
               label={tr("当前版本")}
-              desc={updateNote() ? `v${version() || "0.4.0"} · ${updateNote()}` : `v${version() || "0.4.0"}`}
-              query={q}
+              desc={updateNote() ? `v${version() || "0.5.0"} · ${updateNote()}` : `v${version() || "0.5.0"}`}
+              query={q()}
             >
               <SmallPill
                 label={tr("检查更新")}
@@ -1212,11 +1214,11 @@ export function SettingsPage(props: { query: string; section?: string; onAbout: 
               />
             </Row>
           ) : null}
-          {matches(q, "自动检查更新", "update") && update() && update()?.phase !== "disabled" ? (
+          {matches(q(), "自动检查更新", "update") && update() && update()?.phase !== "disabled" ? (
             <Toggle
               label={tr("自动检查更新")}
               desc={tr("在后台定时检查新版本并提示升级")}
-              query={q}
+              query={q()}
               checked={!!update()?.checks_enabled}
               disabled={!update()?.can_change_policy}
               onChange={(value) => {
@@ -1224,11 +1226,11 @@ export function SettingsPage(props: { query: string; section?: string; onAbout: 
               }}
             />
           ) : null}
-          {matches(q, "更新频道", "beta", "stable") && update() && update()?.phase !== "disabled" ? (
+          {matches(q(), "更新频道", "beta", "stable") && update() && update()?.phase !== "disabled" ? (
             <Segmented
               label={tr("更新频道")}
               desc={tr("测试版会更早收到新版本，可能不够稳定")}
-              query={q}
+              query={q()}
               value={update()?.channel ?? "stable"}
               items={[
                 { value: "stable", title: tr("正式版") },
@@ -1239,8 +1241,8 @@ export function SettingsPage(props: { query: string; section?: string; onAbout: 
               }}
             />
           ) : null}
-          {matches(q, "关于 Oink", "about", "license") ? (
-            <Row label={tr("关于 Oink")} desc={tr("版本、项目主页、开源软件引用")} query={q}>
+          {matches(q(), "关于 Oink", "about", "license") ? (
+            <Row label={tr("关于 Oink")} desc={tr("版本、项目主页、开源软件引用")} query={q()}>
               <SmallPill label={tr("查看")} onPress={props.onAbout} />
             </Row>
           ) : null}
@@ -1249,55 +1251,55 @@ export function SettingsPage(props: { query: string; section?: string; onAbout: 
 
       {show("外观") ? (
         <Section title={tr("外观")}>
-          {matches(q, "隐藏赞助按钮", "sponsor") ? (
+          {matches(q(), "隐藏赞助按钮", "sponsor") ? (
             <Toggle
               label={tr("隐藏赞助按钮")}
               desc={tr("隐藏标题栏的赞助按钮")}
-              query={q}
+              query={q()}
               checked={hideSponsor()}
               onChange={(value) => savePresentation({ hide_sponsor: value })}
             />
           ) : null}
-          {matches(q, "语言", "language") ? (
+          {matches(q(), "语言", "language") ? (
             <Choice
               label={tr("语言")}
               desc={tr("界面使用的语言")}
-              query={q}
-              value={local.ui_language ?? "auto"}
+              query={q()}
+              value={local().ui_language ?? "auto"}
               items={[{ value: "auto", title: tr("自动") }, ...LANGUAGES.map((item) => ({ value: item.id, title: item.autonym }))]}
               onChange={(value) => { void savePrefs({ ui_language: value }).catch(fail); }}
             />
           ) : null}
-          {matches(q, "主题色", "accent", "color") ? (
-            <Row label={tr("主题色")} desc={tr("按钮、选中状态等处的强调色")} query={q}>
+          {matches(q(), "主题色", "accent", "color") ? (
+            <Row label={tr("主题色")} desc={tr("按钮、选中状态等处的强调色")} query={q()}>
               <View class="flex-row items-center gap-2">
                 {ACCENT_SWATCHES.map((swatch) => {
-                  const on = (local.theme_accent?.light ?? "#FF6B8E").toUpperCase() === swatch.color;
+                  const on = () => ((local().theme_accent?.light ?? accentHexSignal() ?? "#FF6B8E") as string).toUpperCase() === swatch.color;
                   return (
                     <Button
                       class="h-[24px] w-[24px] items-center justify-center rounded-full"
                       style={{
                         backgroundColor: swatch.color,
-                        borderWidth: on ? 2 : 0,
-                        borderColor: on ? p.surface : "transparent",
-                        boxShadow: on ? `0 0 0 2px ${swatch.color}` : "none",
+                        borderWidth: on() ? 2 : 0,
+                        borderColor: on() ? p.surface : "transparent",
+                        boxShadow: on() ? `0 0 0 2px ${swatch.color}` : "none",
                       }}
                       accessibilityLabel={tr(swatch.label)}
                       onPress={() => { void savePrefs({ theme_accent: { light: swatch.color, dark: swatch.dark } }).catch(fail); }}
                     >
-                      {on ? <View class="h-2 w-2 rounded-full bg-white" /> : null}
+                      {on() ? <View class="h-2 w-2 rounded-full bg-white" /> : null}
                     </Button>
                   );
                 })}
               </View>
             </Row>
           ) : null}
-          {matches(q, "模式", "dark", "light", "system") ? (
+          {matches(q(), "模式", "dark", "light", "system") ? (
             <Segmented
               label={tr("模式")}
               desc={tr("浅色或深色外观")}
-              query={q}
-              value={local.theme_mode ?? "system"}
+              query={q()}
+              value={local().theme_mode ?? "system"}
               items={[
                 { value: "system", title: tr("跟随系统"), icon: (c) => uiIcon("monitor", c, 15) },
                 { value: "light", title: tr("浅色"), icon: (c) => uiIcon("sun", c, 15) },
@@ -1306,11 +1308,11 @@ export function SettingsPage(props: { query: string; section?: string; onAbout: 
               onChange={(value) => { void savePrefs({ theme_mode: value }).catch(fail); }}
             />
           ) : null}
-          {matches(q, "减少动画效果", "motion") ? (
+          {matches(q(), "减少动画效果", "motion") ? (
             <Segmented
               label={tr("减少动画效果")}
               desc={tr("减少界面里的移动、缩放动画")}
-              query={q}
+              query={q()}
               value={motionMode()}
               items={[
                 { value: "auto", title: tr("跟随系统") },
@@ -1325,16 +1327,16 @@ export function SettingsPage(props: { query: string; section?: string; onAbout: 
 
       {show("布局") ? (
         <Section title={tr("布局")}>
-          {matches(q, "保存的布局", "profile", "layout") ? (
-            <StackRow label={tr("保存的布局")} desc={tr("调整排列会自动保存到当前布局；切换布局会恢复它保存的排列")} query={q}>
+          {matches(q(), "保存的布局", "profile", "layout") ? (
+            <StackRow label={tr("保存的布局")} desc={tr("调整排列会自动保存到当前布局；切换布局会恢复它保存的排列")} query={q()}>
               <View class="gap-0.5 rounded-[14px] p-1" style={{ borderWidth: 1, borderColor: p.line }}>
-                {allProfiles.map((profile: any) => {
+                {allProfiles().map((profile: any) => {
                   const pName = profileName(profile.name);
                   const problem = renameId() === profile.id ? profileNameProblem(renameDraft(), takenProfileNames(profile.id)) : null;
-                  const hk = profileHotkeys.find((item: any) => item.profile_id === profile.id);
+                  const hk = profileHotkeys().find((item: any) => item.profile_id === profile.id);
                   const hkKeys = sortKeys(hk?.keys ?? []);
                   const isRec = recordingProfileId() === profile.id;
-                  const lastOne = allProfiles.length <= 1;
+                  const lastOne = allProfiles().length <= 1;
                   return (
                     <View class="min-h-[48px] flex-row items-center gap-1 rounded-[10px] py-1 pl-3 pr-1.5">
                       {renameId() === profile.id ? (
@@ -1391,9 +1393,10 @@ export function SettingsPage(props: { query: string; section?: string; onAbout: 
                               recordingProfileId.set(null);
                               if (event.key === "Escape") return;
                               const nextKeys = event.key === "Backspace" ? [] : parts;
+                              const curHotkeys = hotkeys();
                               const next = hk
-                                ? hotkeys.map((item: any) => (item.action === "switch_layout_profile" && item.profile_id === profile.id ? { ...item, keys: nextKeys, enabled: nextKeys.length > 0 } : item))
-                                : [...hotkeys, { action: "switch_layout_profile", profile_id: profile.id, keys: nextKeys, enabled: nextKeys.length > 0 }];
+                                ? curHotkeys.map((item: any) => (item.action === "switch_layout_profile" && item.profile_id === profile.id ? { ...item, keys: nextKeys, enabled: nextKeys.length > 0 } : item))
+                                : [...curHotkeys, { action: "switch_layout_profile", profile_id: profile.id, keys: nextKeys, enabled: nextKeys.length > 0 }];
                               void saveInput({ hotkeys: next }).catch(fail);
                             }}
                           >
@@ -1439,53 +1442,53 @@ export function SettingsPage(props: { query: string; section?: string; onAbout: 
               </View>
             </StackRow>
           ) : null}
-          {arrangement?.availability !== "unsupported" && matches(q, "允许修改本机系统屏幕排列") ? (
+          {arrangement()?.availability !== "unsupported" && matches(q(), "允许修改本机系统屏幕排列") ? (
             <Toggle
               label={tr("允许修改本机系统屏幕排列")}
               desc={tr("本机有多个屏幕时，在布局页进行的调整同步到系统屏幕排列")}
-              query={q}
-              checked={arrangement?.sync_system_arrangement ?? true}
+              query={q()}
+              checked={arrangement()?.sync_system_arrangement ?? true}
               disabled={profiles()?.readiness !== "ready"}
               onChange={(value) => {
                 void call("set_sync_system_arrangement", {
                   request_id: `nsh-${Date.now()}`,
                   device: selfId(),
-                  expected_preference_token: arrangement?.preference_token,
+                  expected_preference_token: arrangement()?.preference_token,
                   enabled: value,
                 }).then(() => refresh()).catch(fail);
               }}
             />
           ) : null}
-          {arrangement?.availability !== "unsupported" && matches(q, "在系统中禁用隐藏的屏幕") ? (
+          {arrangement()?.availability !== "unsupported" && matches(q(), "在系统中禁用隐藏的屏幕") ? (
             <Toggle
               label={tr("在系统中禁用隐藏的屏幕")}
               desc={tr("隐藏屏幕会同时在系统设置中禁用它，每台设备最后一块屏幕不会被禁用")}
-              query={q}
+              query={q()}
               indent
-              checked={!!arrangement?.disable_hidden_displays}
-              disabled={!arrangement?.sync_system_arrangement}
+              checked={!!arrangement()?.disable_hidden_displays}
+              disabled={!arrangement()?.sync_system_arrangement}
               onChange={(value) => {
                 void call("set_disable_hidden_displays", {
                   request_id: `nsh-${Date.now()}`,
                   device: selfId(),
-                  expected_preference_token: arrangement?.preference_token,
+                  expected_preference_token: arrangement()?.preference_token,
                   enabled: value,
                 }).then(() => refresh()).catch(fail);
               }}
             />
           ) : null}
-          {matches(q, "被控时指针速度增益", "gain", "speed") ? (
-            <Row label={tr("被控时指针速度增益")} desc={tr("其他设备控制本机时，指针移动速度的倍率")} query={q}>
+          {matches(q(), "被控时指针速度增益", "gain", "speed") ? (
+            <Row label={tr("被控时指针速度增益")} desc={tr("其他设备控制本机时，指针移动速度的倍率")} query={q()}>
               <GainControl
                 label={tr("被控时指针速度增益")}
-                value={keys.device_gain ?? 1}
+                value={keys().device_gain ?? 1}
                 draft={gainDraft()}
                 onDraft={(v) => gainDraft.set(v)}
                 onCommit={(v) => { void saveInput({ device_gain: v }).catch(fail); }}
               />
             </Row>
           ) : null}
-          {matches(q, "每屏远程指针速度", "screen", "gain") ? (
+          {matches(q(), "每屏远程指针速度", "screen", "gain") ? (
             <View style={{ borderTopWidth: 1, borderTopColor: p.line }}>
               <Button
                 class="min-h-[56px] w-full flex-row items-center justify-between gap-4 py-3"
@@ -1538,51 +1541,45 @@ export function SettingsPage(props: { query: string; section?: string; onAbout: 
 
       {show("键鼠") ? (
         <Section title={tr("键鼠")}>
-          {matches(q, "按键映射", "keymap", "ctrl", "cmd", "alt") ? (
-            <StackRow label={tr("按键映射")} desc={tr("用本机键盘控制其它设备时，修饰键怎么对应")} query={q}>
+          {matches(q(), "按键映射", "keymap", "ctrl", "cmd", "alt") ? (
+            <StackRow label={tr("按键映射")} desc={tr("用本机键盘控制其它设备时，修饰键怎么对应")} query={q()}>
               <View class="w-full gap-3">
                 <View class="flex-row flex-wrap gap-2">
                   <View class="flex-row rounded-full" style={{ backgroundColor: p.well, padding: 3 }}>
-                    {(["macos", "windows", "android"] as KeyTarget[]).map((target) => {
-                      const on = keymapTarget() === target;
-                      return (
-                        <Button
-                          class="h-[26px] items-center justify-center rounded-full px-3"
-                          style={{ backgroundColor: on ? p.raised : "transparent", borderWidth: on ? 1 : 0, borderColor: on ? p.line : "transparent" }}
-                          onPress={() => {
-                            savePresentation({ keymap_target: target });
-                            customMap.set(readMap(transform(), target));
-                          }}
-                        >
-                          <Text class="text-[13px]" style={{ color: on ? p.text : p.text2 }}>
-                            {target === "macos" ? "macOS" : target === "windows" ? "Windows" : "Android"}
-                          </Text>
-                        </Button>
-                      );
-                    })}
+                    {(["macos", "windows", "android"] as KeyTarget[]).map((target) => (
+                      <Button
+                        class="h-[26px] items-center justify-center rounded-full px-3"
+                        style={{ backgroundColor: keymapTarget() === target ? p.raised : "transparent", borderWidth: keymapTarget() === target ? 1 : 0, borderColor: keymapTarget() === target ? p.line : "transparent" }}
+                        onPress={() => {
+                          savePresentation({ keymap_target: target });
+                          customMap.set(readMap(transform(), target));
+                        }}
+                      >
+                        <Text class="text-[13px]" style={{ color: keymapTarget() === target ? p.text : p.text2 }}>
+                          {target === "macos" ? "macOS" : target === "windows" ? "Windows" : "Android"}
+                        </Text>
+                      </Button>
+                    ))}
                   </View>
                   <View class="flex-row rounded-full" style={{ backgroundColor: p.well, padding: 3 }}>
-                    {feelChoices(keymapTarget()).map((preset) => {
-                      const on = curPreset === preset;
-                      return (
-                        <Button
-                          class="h-[26px] items-center justify-center rounded-full px-3"
-                          style={{ backgroundColor: on ? p.raised : "transparent", borderWidth: on ? 1 : 0, borderColor: on ? p.line : "transparent" }}
-                          onPress={() => {
-                            const current = transform();
-                            if (!current) return;
-                            void call("set_input_transform", {
-                              device: selfId(),
-                              settings: writePreset(current, keymapTarget(), preset, customMap()),
-                            }).then(() => refresh()).catch(fail);
-                          }}
-                        >
-                          <Text class="text-[13px]" style={{ color: on ? p.text : p.text2 }}>
-                            {preset === "mac" ? tr("macOS 手感") : preset === "win" ? tr("Windows 手感") : preset === "android" ? tr("Android 手感") : tr("自定义")}
-                          </Text>
-                        </Button>
-                      );
-                    })}
+                    {feelChoices(keymapTarget()).map((preset) => (
+                      <Button
+                        class="h-[26px] items-center justify-center rounded-full px-3"
+                        style={{ backgroundColor: curPreset() === preset ? p.raised : "transparent", borderWidth: curPreset() === preset ? 1 : 0, borderColor: curPreset() === preset ? p.line : "transparent" }}
+                        onPress={() => {
+                          const current = transform();
+                          if (!current) return;
+                          void call("set_input_transform", {
+                            device: selfId(),
+                            settings: writePreset(current, keymapTarget(), preset, customMap()),
+                          }).then(() => refresh()).catch(fail);
+                        }}
+                      >
+                        <Text class="text-[13px]" style={{ color: curPreset() === preset ? p.text : p.text2 }}>
+                          {preset === "mac" ? tr("macOS 手感") : preset === "win" ? tr("Windows 手感") : preset === "android" ? tr("Android 手感") : tr("自定义")}
+                        </Text>
+                      </Button>
+                    ))}
                   </View>
                 </View>
 
@@ -1611,9 +1608,9 @@ export function SettingsPage(props: { query: string; section?: string; onAbout: 
                             <KeyCapDropdown
                               source={cap.id}
                               label={cap.label}
-                              mapped={activeKeyMap[cap.id] ?? cap.id}
+                              mapped={activeKeyMap()[cap.id] ?? cap.id}
                               width={cap.w}
-                              custom={curPreset === "custom"}
+                              custom={curPreset() === "custom"}
                               onPick={(value) => {
                                 const next = { ...customMap(), [cap.id!]: value };
                                 customMap.set(next);
@@ -1638,21 +1635,21 @@ export function SettingsPage(props: { query: string; section?: string; onAbout: 
                     ))}
                   </View>
                 </View>
-                {curPreset === "custom" ? (
+                {curPreset() === "custom" ? (
                   <Text class="text-[12px]" style={{ color: p.text3 }}>{tr("点击上方修饰键即可修改映射")}</Text>
                 ) : null}
               </View>
             </StackRow>
           ) : null}
-          {matches(q, "指针离开时接管前台") ? <Toggle label={tr("指针离开时接管前台")} desc={tr("指针离开本机时，接管前台应用，避免本机运行读取物理按键的应用时，按键同时在两边生效。若部分应用在指针离开后行为异常，可关闭此开关。")} query={q} checked={!!keys.take_foreground_on_leave} onChange={(value) => { void saveInput({ take_foreground_on_leave: value }).catch(fail); }} /> : null}
-          {matches(q, "转发程序注入的输入") ? <Toggle label={tr("转发程序注入的输入")} desc={tr("关闭时，用本机控制其它设备时，本机其它程序注入的输入不转发至被控设备")} query={q} checked={keys.forward_injected_input !== false} onChange={(value) => { void saveInput({ forward_injected_input: value }).catch(fail); }} /> : null}
-          {matches(q, "Quicker 兼容模式") ? <Toggle label={tr("Quicker 兼容模式")} desc={tr("使本机被控制时 Quicker 能正常使用")} query={q} checked={!!keys.quicker_compat} onChange={(value) => { void saveInput({ quicker_compat: value }).catch(fail); }} /> : null}
-          {matches(q, "指针事件频率上限", "hz") ? (
+          {matches(q(), "指针离开时接管前台") ? <Toggle label={tr("指针离开时接管前台")} desc={tr("指针离开本机时，接管前台应用，避免本机运行读取物理按键的应用时，按键同时在两边生效。若部分应用在指针离开后行为异常，可关闭此开关。")} query={q()} checked={!!keys().take_foreground_on_leave} onChange={(value) => { void saveInput({ take_foreground_on_leave: value }).catch(fail); }} /> : null}
+          {matches(q(), "转发程序注入的输入") ? <Toggle label={tr("转发程序注入的输入")} desc={tr("关闭时，用本机控制其它设备时，本机其它程序注入的输入不转发至被控设备")} query={q()} checked={keys().forward_injected_input !== false} onChange={(value) => { void saveInput({ forward_injected_input: value }).catch(fail); }} /> : null}
+          {matches(q(), "Quicker 兼容模式") ? <Toggle label={tr("Quicker 兼容模式")} desc={tr("使本机被控制时 Quicker 能正常使用")} query={q()} checked={!!keys().quicker_compat} onChange={(value) => { void saveInput({ quicker_compat: value }).catch(fail); }} /> : null}
+          {matches(q(), "指针事件频率上限", "hz") ? (
             <Choice
               label={tr("指针事件频率上限")}
               desc={tr("限制发给其他设备的指针移动事件频率，降低网络和 CPU 占用")}
-              query={q}
-              value={keys.event_frequency === "unlimited" ? "none" : String(keys.event_frequency ?? "hz125").replace("hz", "")}
+              query={q()}
+              value={keys().event_frequency === "unlimited" ? "none" : String(keys().event_frequency ?? "hz125").replace("hz", "")}
               items={[
                 { value: "125", title: "125 Hz" },
                 { value: "250", title: "250 Hz" },
@@ -1662,11 +1659,11 @@ export function SettingsPage(props: { query: string; section?: string; onAbout: 
               onChange={(value) => { void saveInput({ event_frequency: value === "none" ? "unlimited" : `hz${value}` }).catch(fail); }}
             />
           ) : null}
-          {matches(q, "鼠标滚轮反转") ? (
+          {matches(q(), "鼠标滚轮反转") ? (
             <Toggle
               label={tr("鼠标滚轮反转")}
               desc={tr("在使用本机鼠标时，反转滚轮滚动方向")}
-              query={q}
+              query={q()}
               checked={!!transform()?.windows?.reverse_wheel}
               onChange={(value) => {
                 const current = transform();
@@ -1675,21 +1672,21 @@ export function SettingsPage(props: { query: string; section?: string; onAbout: 
               }}
             />
           ) : null}
-          {matches(q, "按行转发滚轮事件") ? <Toggle label={tr("按行转发滚轮事件")} desc={tr("开启时，被控机一次滚动的行数与本机一致；关闭时，受被控机自身滚动设置影响。如部分应用滚动出现异常，请关闭此开关。")} query={q} checked={keys.forward_wheel_by_lines !== false} onChange={(value) => { void saveInput({ forward_wheel_by_lines: value }).catch(fail); }} /> : null}
-          {matches(q, "注入原生触摸板事件") ? <Toggle label={tr("注入原生触摸板事件")} desc={contacts ? tr("关闭后，手势改用快捷键映射，双指滚动改用鼠标滚轮") : `${tr("关闭后，手势改用快捷键映射，双指滚动改用鼠标滚轮")} · ${tr("原生触摸板注入暂不可用")}`} query={q} checked={!!keys.touchpad_injection_enabled || !!keys.accept_contacts} disabled={!contacts} onChange={(value) => { void saveInput({ accept_contacts: value }).catch(fail); }} /> : null}
-          {matches(q, "注入原生多指手势") ? <Toggle label={tr("注入原生多指手势")} desc={tr("关闭后，缩放和多指手势改用快捷键映射；不影响双指滚动")} query={q} indent checked={!!keys.native_multifinger} disabled={!contacts || !keys.accept_contacts} onChange={(value) => { void saveInput({ native_multifinger: value }).catch(fail); }} /> : null}
-          {matches(q, "模拟 Mac 触摸板滚动") ? <Toggle label={tr("模拟 Mac 触摸板滚动")} desc={tr("被 Mac 的触摸板操控时，还原其双指滚动手感")} query={q} indent checked={!!keys.mac_scroll_feel} disabled={!contacts || !keys.accept_contacts} onChange={(value) => { void saveInput({ mac_scroll_feel: value }).catch(fail); }} /> : null}
-          {matches(q, "快速画圈显示指针尾迹") ? <Toggle label={tr("快速画圈显示指针尾迹")} desc={tr("找不到指针时，快速画圈晃动鼠标，指针会拖出尾迹")} query={q} checked={!!keys.cursor_trail} onChange={(value) => { void saveInput({ cursor_trail: value }).catch(fail); }} /> : null}
+          {matches(q(), "按行转发滚轮事件") ? <Toggle label={tr("按行转发滚轮事件")} desc={tr("开启时，被控机一次滚动的行数与本机一致；关闭时，受被控机自身滚动设置影响。如部分应用滚动出现异常，请关闭此开关。")} query={q()} checked={keys().forward_wheel_by_lines !== false} onChange={(value) => { void saveInput({ forward_wheel_by_lines: value }).catch(fail); }} /> : null}
+          {matches(q(), "注入原生触摸板事件") ? <Toggle label={tr("注入原生触摸板事件")} desc={contacts() ? tr("关闭后，手势改用快捷键映射，双指滚动改用鼠标滚轮") : `${tr("关闭后，手势改用快捷键映射，双指滚动改用鼠标滚轮")} · ${tr("原生触摸板注入暂不可用")}`} query={q()} checked={!!keys().touchpad_injection_enabled || !!keys().accept_contacts} disabled={!contacts()} onChange={(value) => { void saveInput({ accept_contacts: value }).catch(fail); }} /> : null}
+          {matches(q(), "注入原生多指手势") ? <Toggle label={tr("注入原生多指手势")} desc={tr("关闭后，缩放和多指手势改用快捷键映射；不影响双指滚动")} query={q()} indent checked={!!keys().native_multifinger} disabled={!contacts() || !(keys().touchpad_injection_enabled || keys().accept_contacts)} onChange={(value) => { void saveInput({ native_multifinger: value }).catch(fail); }} /> : null}
+          {matches(q(), "模拟 Mac 触摸板滚动") ? <Toggle label={tr("模拟 Mac 触摸板滚动")} desc={tr("被 Mac 的触摸板操控时，还原其双指滚动手感")} query={q()} indent checked={!!keys().mac_scroll_feel} disabled={!contacts() || !(keys().touchpad_injection_enabled || keys().accept_contacts)} onChange={(value) => { void saveInput({ mac_scroll_feel: value }).catch(fail); }} /> : null}
+          {matches(q(), "快速画圈显示指针尾迹") ? <Toggle label={tr("快速画圈显示指针尾迹")} desc={tr("找不到指针时，快速画圈晃动鼠标，指针会拖出尾迹")} query={q()} checked={!!keys().cursor_trail} onChange={(value) => { void saveInput({ cursor_trail: value }).catch(fail); }} /> : null}
         </Section>
       ) : null}
 
       {show("剪贴板") ? (
         <Section title={tr("剪贴板")}>
-          {matches(q, "接收其它设备复制的内容") ? <Toggle label={tr("接收其它设备复制的内容")} desc={tr("在其它设备上复制的内容，可以在本机粘贴")} query={q} checked={clip.receive !== false} onChange={(value) => { void call("set_clipboard_settings", { settings: { receive: value } }).then(() => refresh()).catch(fail); }} /> : null}
-          {matches(q, "同步复制的内容给其它设备") ? <Toggle label={tr("同步复制的内容给其它设备")} desc={tr("本机复制的内容，可以在其它设备上粘贴")} query={q} checked={clip.send !== false} onChange={(value) => { void call("set_clipboard_settings", { settings: { send: value } }).then(() => refresh()).catch(fail); }} /> : null}
-          {matches(q, "剪贴板内容去重") ? <Toggle label={tr("剪贴板内容去重")} desc={tr("连续复制相同内容时，只会同步一次，可避免与其它同步工具产生冲突")} query={q} checked={clip.dedupe !== false} onChange={(value) => { void call("set_clipboard_settings", { settings: { dedupe: value } }).then(() => refresh()).catch(fail); }} /> : null}
-          {matches(q, "收到的文件") ? (
-            <Row label={tr("收到的文件")} desc={tr("从其它设备粘贴或拖拽到本机的文件")} query={q}>
+          {matches(q(), "接收其它设备复制的内容") ? <Toggle label={tr("接收其它设备复制的内容")} desc={tr("在其它设备上复制的内容，可以在本机粘贴")} query={q()} checked={clip().receive !== false} onChange={(value) => { clipboard.set({ ...clip(), receive: value }); void call("set_clipboard_settings", { settings: { receive: value } }).then(() => refresh()).catch(fail); }} /> : null}
+          {matches(q(), "同步复制的内容给其它设备") ? <Toggle label={tr("同步复制的内容给其它设备")} desc={tr("本机复制的内容，可以在其它设备上粘贴")} query={q()} checked={clip().send !== false} onChange={(value) => { clipboard.set({ ...clip(), send: value }); void call("set_clipboard_settings", { settings: { send: value } }).then(() => refresh()).catch(fail); }} /> : null}
+          {matches(q(), "剪贴板内容去重") ? <Toggle label={tr("剪贴板内容去重")} desc={tr("连续复制相同内容时，只会同步一次，可避免与其它同步工具产生冲突")} query={q()} checked={clip().dedupe !== false} onChange={(value) => { clipboard.set({ ...clip(), dedupe: value }); void call("set_clipboard_settings", { settings: { dedupe: value } }).then(() => refresh()).catch(fail); }} /> : null}
+          {matches(q(), "收到的文件") ? (
+            <Row label={tr("收到的文件")} desc={tr("从其它设备粘贴或拖拽到本机的文件")} query={q()}>
               <View class="flex-row items-center gap-2.5">
                 <Text class="font-mono text-[12px]" style={{ color: p.text2 }}>
                   {received() ? `${received()?.truncated ? "≥ " : ""}${formatSize(received()?.materialized_bytes ?? 0)}` : "—"}
@@ -1698,11 +1695,11 @@ export function SettingsPage(props: { query: string; section?: string; onAbout: 
               </View>
             </Row>
           ) : null}
-          {matches(q, "自动清理收到的文件") ? (
+          {matches(q(), "自动清理收到的文件") ? (
             <Choice
               label={tr("自动清理收到的文件")}
               desc={tr("释放磁盘空间。仍在原设备上的文件可以再次下载，其他文件会被删除")}
-              query={q}
+              query={q()}
               value={received()?.cleanup ?? "never"}
               items={[
                 { value: "days7", title: tr("收到 7 天后") },
@@ -1712,11 +1709,11 @@ export function SettingsPage(props: { query: string; section?: string; onAbout: 
               onChange={(value) => { void call("set_received_files_cleanup", { cleanup: value }).then(() => loadExtras()).catch(fail); }}
             />
           ) : null}
-          {matches(q, "缓存文件", "cache") ? (
+          {matches(q(), "缓存文件", "cache") ? (
             <Row
               label={tr("缓存文件")}
               desc={proxyCacheBytes() > 0 ? tr("Oink 为传输临时保存的数据（含 {0} 代理文件）", formatSize(proxyCacheBytes())) : tr("Oink 为传输临时保存的数据")}
-              query={q}
+              query={q()}
             >
               <View class="flex-row items-center gap-2.5">
                 <Text class="font-mono text-[12px]" style={{ color: p.text2 }}>
@@ -1731,12 +1728,12 @@ export function SettingsPage(props: { query: string; section?: string; onAbout: 
 
       {show("音频") ? (
         <Section title={tr("音频")}>
-          {matches(q, "音频质量") ? (
+          {matches(q(), "音频质量") ? (
             <Choice
               label={tr("音频质量")}
               desc={tr("决定转发音频到其它设备时使用的编码参数，更高质量可能引入更大延迟或带宽需求")}
-              query={q}
-              value={sound.quality ?? sound.settings?.quality ?? "quality"}
+              query={q()}
+              value={sound().quality ?? sound().settings?.quality ?? "quality"}
               items={[
                 { value: "smooth", title: tr("流畅") },
                 { value: "quality", title: tr("质量") },
@@ -1745,22 +1742,22 @@ export function SettingsPage(props: { query: string; section?: string; onAbout: 
               onChange={(value) => { void call("set_audio_settings", { settings: { quality: value } }).then(() => refresh()).catch(fail); }}
             />
           ) : null}
-          {matches(q, "音频输出设备") ? (
+          {matches(q(), "音频输出设备") ? (
             <Choice
               label={tr("音频输出设备")}
               desc={tr("音频转发到本机时，用哪个设备播放")}
-              query={q}
-              value={sound.receive_output ?? sound.settings?.receive_output ?? "default"}
-              items={[{ value: "default", title: tr("默认输出设备") }, ...outputs.map((item: any) => ({ value: item.id, title: item.name }))]}
+              query={q()}
+              value={sound().receive_output ?? sound().settings?.receive_output ?? "default"}
+              items={[{ value: "default", title: tr("默认输出设备") }, ...outputs().map((item: any) => ({ value: item.id, title: item.name }))]}
               onChange={(value) => { void call("set_audio_settings", { settings: { receive_output: value === "default" ? null : value } }).then(() => refresh()).catch(fail); }}
             />
           ) : null}
-          {matches(q, "转发同时保持本机播放") ? <Toggle label={tr("转发同时保持本机播放")} desc={tr("音频发送到其他设备时，本机扬声器/耳机保持播放")} query={q} checked={!!(sound.keep_local_playback ?? sound.settings?.keep_local_playback)} onChange={(value) => { void call("set_audio_settings", { settings: { keep_local_playback: value } }).catch(fail); }} /> : null}
-          {matches(q, "回声消除") ? <Toggle label={tr("回声消除")} desc={tr("消除麦克风录制的本机播放的音频")} query={q} checked={(sound.echo_cancellation ?? sound.settings?.echo_cancellation) !== false} onChange={(value) => { void call("set_audio_settings", { settings: { echo_cancellation: value } }).catch(fail); }} /> : null}
-          {matches(q, "虚拟麦克风") ? (
+          {matches(q(), "转发同时保持本机播放") ? <Toggle label={tr("转发同时保持本机播放")} desc={tr("音频发送到其他设备时，本机扬声器/耳机保持播放")} query={q()} checked={!!(sound().keep_local_playback ?? sound().settings?.keep_local_playback)} onChange={(value) => { const cur = sound(); audio.set({ ...cur, keep_local_playback: value, settings: cur.settings ? { ...cur.settings, keep_local_playback: value } : undefined }); void call("set_audio_settings", { settings: { keep_local_playback: value } }).then(() => refresh()).catch(fail); }} /> : null}
+          {matches(q(), "回声消除") ? <Toggle label={tr("回声消除")} desc={tr("消除麦克风录制的本机播放的音频")} query={q()} checked={(sound().echo_cancellation ?? sound().settings?.echo_cancellation) !== false} onChange={(value) => { const cur = sound(); audio.set({ ...cur, echo_cancellation: value, settings: cur.settings ? { ...cur.settings, echo_cancellation: value } : undefined }); void call("set_audio_settings", { settings: { echo_cancellation: value } }).then(() => refresh()).catch(fail); }} /> : null}
+          {matches(q(), "虚拟麦克风") ? (
             <Row
               label={tr("虚拟麦克风")}
-              query={q}
+              query={q()}
               desc={
                 <View class="mt-0.5 gap-0.5">
                   <Text class="text-[12.5px]" style={{ color: p.text2 }}>{tr("安装后，在应用中选择 {0}，即可使用其他设备共享的麦克风", "CABLE Output")}</Text>
@@ -1771,33 +1768,33 @@ export function SettingsPage(props: { query: string; section?: string; onAbout: 
                     </Button>
                     <Text class="text-[12.5px]" style={{ color: p.text2 }}>{tr("查看许可证条款和捐赠")}</Text>
                   </View>
-                  {micStatus?.restart_required ? (
+                  {micStatus()?.restart_required ? (
                     <Text class="text-[12px] font-medium" style={{ color: p.warningText }}>{tr("需要重启电脑以完成安装或卸载")}</Text>
-                  ) : micStatus?.unmanaged ? (
+                  ) : micStatus()?.unmanaged ? (
                     <Text class="text-[12px]" style={{ color: p.text3 }}>{tr("检测到手动安装的 VB-CABLE")}</Text>
                   ) : null}
                 </View>
               }
             >
               <SmallPill
-                label={micStatus?.restart_required ? tr("重启生效") : micStatus?.installed ? tr("卸载") : tr("安装")}
+                label={micStatus()?.restart_required ? tr("重启生效") : micStatus()?.installed ? tr("卸载") : tr("安装")}
                 onPress={() => {
-                  if (micStatus?.restart_required) {
+                  if (micStatus()?.restart_required) {
                     restartMicAsk.set(true);
                   } else {
-                    void call("microphone_plugin_action", { action: micStatus?.installed ? "uninstall" : "install" }).then(() => loadExtras()).catch(fail);
+                    void call("microphone_plugin_action", { action: micStatus()?.installed ? "uninstall" : "install" }).then(() => loadExtras()).catch(fail);
                   }
                 }}
               />
             </Row>
           ) : null}
-          {matches(q, "共享的麦克风") ? (
+          {matches(q(), "共享的麦克风") ? (
             <Choice
               label={tr("共享的麦克风")}
               desc={tr("选择本机共享到其他设备的麦克风")}
-              query={q}
-              value={sound.microphone_input ?? "default"}
-              items={[{ value: "default", title: tr("跟随系统默认") }, ...micInputs.map((item: any) => ({ value: item.id, title: item.name }))]}
+              query={q()}
+              value={sound().microphone_input ?? "default"}
+              items={[{ value: "default", title: tr("跟随系统默认") }, ...micInputs().map((item: any) => ({ value: item.id, title: item.name }))]}
               onChange={(value) => { void call("set_microphone_input", { input: value === "default" ? null : value }).then(() => refresh()).catch(fail); }}
             />
           ) : null}
@@ -1808,24 +1805,24 @@ export function SettingsPage(props: { query: string; section?: string; onAbout: 
         <Section title={tr("快捷键")}>
           {[
             ...shortcutRows
-              .filter((row) => matches(q, row[1], row[2]))
+              .filter((row) => matches(q(), row[1], row[2]))
               .map((row) => ({
                 action: row[0],
                 device: null as string | null,
                 label: tr(row[1]),
                 desc: tr(row[2]),
-                hotkey: hotkeys.find((item: any) => item.action === row[0]),
+                hotkey: hotkeys().find((item: any) => item.action === row[0]),
                 readOnly: row[0] === "keyboard_release",
                 single: row[0] === "lock_escape",
               })),
-            ...deviceRows.filter((row: any) => matches(q, row.label, row.desc)).map((row: any) => ({ ...row, readOnly: false, single: false })),
+            ...deviceRows().filter((row: any) => matches(q(), row.label, row.desc)).map((row: any) => ({ ...row, readOnly: false, single: false })),
           ].map((row) => {
-            const keyList = sortKeys(row.readOnly ? (keys.keyboard_release_keys ?? []) : (row.hotkey?.keys ?? []));
+            const keyList = sortKeys(row.readOnly ? (keys().keyboard_release_keys ?? []) : (row.hotkey?.keys ?? []));
             const enabled = row.readOnly ? true : !!row.hotkey?.enabled;
             const recordId = row.action;
             const isRec = recording() === recordId;
             return (
-              <Row label={row.label} desc={row.desc} query={q}>
+              <Row label={row.label} desc={row.desc} query={q()}>
                 <View class="flex-row items-center gap-2.5">
                   <View
                     class="h-8 min-w-[140px] flex-row items-center justify-center rounded-[12px] px-3.5"
@@ -1844,14 +1841,15 @@ export function SettingsPage(props: { query: string; section?: string; onAbout: 
                       }
                       const nextKeys = event.key === "Backspace" ? [] : normalizeHotkeyEvent(event, row.single);
                       if (nextKeys === null) return;
+                      const curHotkeys = hotkeys();
                       const conflict = nextKeys.length
-                        ? hotkeys.find((item: any) => item.action !== row.action && item.enabled && JSON.stringify(sortKeys(item.keys ?? [])) === JSON.stringify(sortKeys(nextKeys)))
+                        ? curHotkeys.find((item: any) => item.action !== row.action && item.enabled && JSON.stringify(sortKeys(item.keys ?? [])) === JSON.stringify(sortKeys(nextKeys)))
                         : null;
                       if (conflict) {
                         toast.warning({ title: tr("快捷键冲突"), description: tr("该组合键已被其他操作占用") });
                         return;
                       }
-                      const next = hotkeys.map((item: any) =>
+                      const next = curHotkeys.map((item: any) =>
                         row.device
                           ? item.action === "move_pointer_to" && item.device === row.device ? { ...item, keys: nextKeys } : item
                           : item.action === row.action ? { ...item, keys: nextKeys } : item,
@@ -1887,7 +1885,7 @@ export function SettingsPage(props: { query: string; section?: string; onAbout: 
                     disabled={row.readOnly}
                     checked={enabled}
                     onChange={(checked) => {
-                      const next = hotkeys.map((item: any) =>
+                      const next = hotkeys().map((item: any) =>
                         row.device
                           ? item.action === "move_pointer_to" && item.device === row.device ? { ...item, enabled: checked } : item
                           : item.action === row.action ? { ...item, enabled: checked } : item,
@@ -1904,12 +1902,12 @@ export function SettingsPage(props: { query: string; section?: string; onAbout: 
 
       {show("工具") ? (
         <Section title={tr("工具")}>
-          {matches(q, "在右键菜单添加", "paste") ? (
+          {matches(q(), "在右键菜单添加", "paste") ? (
             <Toggle
               label={tr("在右键菜单添加“粘贴为文件”")}
               desc={tr("复制图片、文本时，可在资源管理器中粘贴为文件")}
-              query={q}
-              checked={local.paste_as_file !== false}
+              query={q()}
+              checked={local().paste_as_file !== false}
               onChange={(value) => { void savePrefs({ paste_as_file: value }).catch(fail); }}
             />
           ) : null}
@@ -1918,17 +1916,17 @@ export function SettingsPage(props: { query: string; section?: string; onAbout: 
 
       {show("诊断") ? (
         <Section title={tr("诊断")}>
-          {matches(q, "重新显示欢迎流程", "onboarding") ? (
-            <Row label={tr("重新显示欢迎流程")} query={q}>
+          {matches(q(), "重新显示欢迎流程", "onboarding") ? (
+            <Row label={tr("重新显示欢迎流程")} query={q()}>
               <SmallPill label={tr("显示")} onPress={props.onOnboarding} />
             </Row>
           ) : null}
-          {matches(q, "日志级别", "log") ? (
+          {matches(q(), "日志级别", "log") ? (
             <Choice
               label={tr("日志级别")}
               desc={tr("越详细，记下的信息越多，占用空间也越大")}
-              query={q}
-              value={local.log_level ?? "info"}
+              query={q()}
+              value={local().log_level ?? "info"}
               items={[
                 { value: "error", title: tr("错误") },
                 { value: "warn", title: tr("警告") },
@@ -1939,13 +1937,13 @@ export function SettingsPage(props: { query: string; section?: string; onAbout: 
               onChange={(value) => { void savePrefs({ log_level: value }).catch(fail); }}
             />
           ) : null}
-          {matches(q, "日志总大小上限", "log", "mb") ? (
-            <Row label={tr("日志总大小上限")} desc={tr("超过后自动删除最旧的日志")} query={q}>
+          {matches(q(), "日志总大小上限", "log", "mb") ? (
+            <Row label={tr("日志总大小上限")} desc={tr("超过后自动删除最旧的日志")} query={q()}>
               <View class="h-8 flex-row items-center gap-2 rounded-[14px] px-3" style={{ backgroundColor: p.well }}>
                 <Input
                   class="w-[64px] font-mono text-[12.5px]"
                   style={{ color: p.text }}
-                  value={logDraft() ?? String(local.log_max_mb ?? 1024)}
+                  value={logDraft() ?? String(local().log_max_mb ?? 1024)}
                   onChange={(event) => logDraft.set(event.value.replace(/\D/g, ""))}
                   onBlur={() => {
                     const val = logDraft();
@@ -1957,17 +1955,17 @@ export function SettingsPage(props: { query: string; section?: string; onAbout: 
               </View>
             </Row>
           ) : null}
-          {matches(q, "记录诊断信息", "diagnostics") ? (
+          {matches(q(), "记录诊断信息", "diagnostics") ? (
             <Toggle
               label={tr("记录诊断信息")}
               desc={tr("在本机记录连接、输入延迟等诊断数据；本地保存，不自动上传")}
-              query={q}
+              query={q()}
               checked={diagnostics()?.configured_enabled !== false}
               onChange={(value) => { void call("set_diagnostics_enabled", { enabled: value }).then(() => refresh()).catch(fail); }}
             />
           ) : null}
-          {matches(q, "保存诊断包", "export", "folder") ? (
-            <Row label={tr("保存诊断包")} desc={tr("把日志和诊断信息打成一个包，反馈问题时附上")} query={q}>
+          {matches(q(), "保存诊断包", "export", "folder") ? (
+            <Row label={tr("保存诊断包")} desc={tr("把日志和诊断信息打成一个包，反馈问题时附上")} query={q()}>
               <View class="flex-row items-center gap-2">
                 <SmallPill
                   icon={uiIcon("folder", p.text2, 15)}
@@ -1995,10 +1993,10 @@ export function SettingsPage(props: { query: string; section?: string; onAbout: 
               </View>
             </Row>
           ) : null}
-          {matches(q, "上报崩溃记录和性能数据", "sentry", "telemetry") ? (
+          {matches(q(), "上报崩溃记录和性能数据", "sentry", "telemetry") ? (
             <Row
               label={tr("上报崩溃记录和性能数据")}
-              query={q}
+              query={q()}
               desc={
                 <View class="mt-0.5 flex-row flex-wrap items-center">
                   <Text class="text-[12.5px] leading-[1.4]" style={{ color: p.text2 }}>
@@ -2028,7 +2026,7 @@ export function SettingsPage(props: { query: string; section?: string; onAbout: 
               />
             </Row>
           ) : null}
-          {matches(q, "连接质量", "latency", "rtt") ? (
+          {matches(q(), "连接质量", "latency", "rtt") ? (
             <View class="gap-2 py-3" style={{ borderTopWidth: 1, borderTopColor: p.line }}>
               <View class="flex-row items-start justify-between gap-3">
                 <View class="min-w-0 flex-1">
@@ -2062,7 +2060,7 @@ export function SettingsPage(props: { query: string; section?: string; onAbout: 
                   .map((peer: any, index: number) => ({
                     id: seriesId(peer),
                     name: peer.name,
-                    color: colors[index % colors.length],
+                    color: colors()[index % colors().length],
                     samples: (peer.samples ?? []).map((sample: any) => ({ at_ms: sample.at_ms, value: sample.rtt_ms })),
                   }))
                   .filter((item: { id: string }) => latencyVisible() == null || latencyVisible()!.includes(item.id))}
@@ -2076,7 +2074,7 @@ export function SettingsPage(props: { query: string; section?: string; onAbout: 
               />
             </View>
           ) : null}
-          {matches(q, "音频质量", "buffer", "jitter") ? (
+          {matches(q(), "音频质量", "buffer", "jitter") ? (
             <View class="gap-2 py-3" style={{ borderTopWidth: 1, borderTopColor: p.line }}>
               <View class="flex-row items-start justify-between gap-3">
                 <View class="min-w-0 flex-1">
@@ -2111,7 +2109,7 @@ export function SettingsPage(props: { query: string; section?: string; onAbout: 
                   .map((source: any, index: number) => ({
                     id: seriesId(source),
                     name: source.name,
-                    color: colors[index % colors.length],
+                    color: colors()[index % colors().length],
                     samples: (source.samples ?? []).map((sample: any) => ({
                       at_ms: sample.at_ms,
                       value: sample.buffer_ms ?? null,

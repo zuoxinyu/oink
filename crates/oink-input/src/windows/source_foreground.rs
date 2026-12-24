@@ -79,6 +79,7 @@ struct Desktop {
     capture: HWND,
     visible_at_departure: Option<HashSet<isize>>,
     new_target: Option<isize>,
+    gestures: super::touchpad_suppress::GlobalGestureBlocker,
 }
 
 fn windows() -> Option<Vec<HWND>> {
@@ -159,12 +160,14 @@ impl Native for Desktop {
         tracing::info!(target: "oink_source_foreground", transition = 1u64,
             known = self.visible_at_departure.is_some(),
             "source foreground capture beginning");
+        self.gestures.set_enabled(true);
         // SAFETY: this thread owns the capture window.
         unsafe {
             let _ = ShowWindow(self.capture, SW_SHOWNOACTIVATE);
         }
     }
     fn hide_capture(&mut self) {
+        self.gestures.set_enabled(false);
         let before = self.foreground() == Some(self.capture.0 as isize);
         // SAFETY: this thread owns the capture window.
         unsafe {
@@ -267,7 +270,8 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
     if matches!(
         message,
         WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP | WM_CHAR | WM_SYSCHAR
-    ) {
+    ) || super::touchpad_suppress::is_pointer_message(message)
+    {
         return LRESULT(0);
     }
     // SAFETY: ordinary native message arguments passed unchanged.
@@ -307,6 +311,7 @@ fn start() -> Option<Worker> {
                 ) else {
                     return;
                 };
+                let _ = super::touchpad_suppress::register_touchpad_capable_window(window, true);
                 if ready.send(window.0 as isize).is_err() {
                     let _ = DestroyWindow(window);
                     return;
@@ -316,6 +321,7 @@ fn start() -> Option<Worker> {
                     capture: window,
                     visible_at_departure: None,
                     new_target: None,
+                    gestures: super::touchpad_suppress::GlobalGestureBlocker::new(),
                 };
                 let mut message = MSG::default();
                 while GetMessageW(&mut message, None, 0, 0).0 > 0 {

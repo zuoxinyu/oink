@@ -70,7 +70,7 @@ def write_license_rtf(path):
     path.write_text('{\\rtf1\\ansi{\\fonttbl{\\f0 Segoe UI;}}\\f0\\fs18 ' + encoded + '}', encoding='ascii')
 
 
-def write_notices(path, payload, files):
+def write_file_group(path, payload, files, group_id='Notices', prefix='Notice'):
     ns = 'http://wixtoolset.org/schemas/v4/wxs'
     ET.register_namespace('', ns)
     def node(parent, tag, **attrs):
@@ -85,17 +85,21 @@ def write_notices(path, payload, files):
             parent = current
             current = (Path(current) / part).as_posix()
             if current not in directories:
-                identifier = 'NoticeDir_' + hashlib.sha256(current.encode()).hexdigest()[:20]
+                identifier = f'{prefix}Dir_' + hashlib.sha256(current.encode()).hexdigest()[:20]
                 directories[current] = node(directories[parent], 'Directory', Id=identifier, Name=part)
-        identifier = 'Notice_' + hashlib.sha256(relative.encode()).hexdigest()[:20]
+        identifier = f'{prefix}_' + hashlib.sha256(relative.encode()).hexdigest()[:20]
         component = node(directories[current], 'Component', Id=identifier, Guid='*')
         node(component, 'File', Id=identifier + '_file', Source=str(payload / relative), KeyPath='yes')
         components.append(identifier)
-    group = node(fragment, 'ComponentGroup', Id='Notices')
+    group = node(fragment, 'ComponentGroup', Id=group_id)
     for identifier in components:
         node(group, 'ComponentRef', Id=identifier)
     ET.indent(root)
     path.write_bytes(ET.tostring(root, encoding='utf-8', xml_declaration=True))
+
+
+def write_notices(path, payload, files):
+    write_file_group(path, payload, files, group_id='Notices', prefix='Notice')
 
 
 def installed_receipt(record):
@@ -158,6 +162,15 @@ def main():
     for role in roles:
         shutil.copy2(a.binaries / (b[role] + '.exe'), payload)
     shutil.copy2(a.binaries / 'OinkCredentialProvider.dll', payload)
+    nsh_ui_src = a.binaries / 'nsh-ui'
+    for required in ('Oink.exe', 'dxcompiler.dll', 'nsh/bundle.nshc'):
+        if not (nsh_ui_src / required).is_file():
+            raise RuntimeError(f'NSH UI payload missing: {nsh_ui_src / required}')
+    nsh_ui_dst = payload / 'nsh-ui'
+    if nsh_ui_dst.exists():
+        shutil.rmtree(nsh_ui_dst)
+    shutil.copytree(nsh_ui_src, nsh_ui_dst)
+    nsh_ui_files = sorted(p.relative_to(payload).as_posix() for p in nsh_ui_dst.rglob('*') if p.is_file())
     report = write_manifest(payload / 'report-manifest.json', a.source_tree_sha256, a.version, a.build,
                             [('agent', payload / (b['ui'] + '.exe')),
                              ('agent', payload / (b['agent'] + '.exe')),
@@ -294,6 +307,8 @@ def main():
         run('powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', ROOT / 'packaging/windows/VerifyPeTests.ps1')
     notices = a.output / 'notices.wxs'
     write_notices(notices, payload, notice_files)
+    nsh_ui_wxs = a.output / 'nsh-ui.wxs'
+    write_file_group(nsh_ui_wxs, payload, nsh_ui_files, group_id='NshUi', prefix='NshUi')
     run('node', ROOT / 'build-support/check-package-licenses.mjs', payload, 'windows-x64', cwd=ROOT)
     wix = wix_tool(a.tool_cache.resolve())
     firewall = extension(a.tool_cache.resolve(), 'Firewall', FIREWALL_SHA256)
@@ -301,7 +316,7 @@ def main():
     msi = a.output / f"{artifact_stem(a.version, 'windows', 'x64')}.msi"
     defines = [part for key, value in values.items() for part in ['-d', f'{key}={value}']]
     defines += ['-d', 'AppIcon=' + str(ROOT / 'apps/oink/src-tauri/icons/icon.ico')]
-    run(*wix, 'build', ROOT / 'packaging/windows/Package.wxs', ROOT / 'packaging/windows/Dialogs.wxs', notices, '-ext', firewall, '-ext', ui, '-arch', 'x64', '-culture', 'en-US', *defines,
+    run(*wix, 'build', ROOT / 'packaging/windows/Package.wxs', ROOT / 'packaging/windows/Dialogs.wxs', notices, nsh_ui_wxs, '-ext', firewall, '-ext', ui, '-arch', 'x64', '-culture', 'en-US', *defines,
         '-intermediateFolder', a.output / 'obj', '-o', msi)
     # Decompilation/extraction is read-only; never use msiexec /a for validation.
     run(*wix, 'msi', 'decompile', msi, '-ext', firewall, '-o', a.output / 'decompiled.wxs', '-x', a.output / 'extracted')
@@ -318,6 +333,7 @@ def main():
     verify_credential_provider_unregister(tables)
     record['embedded_executables'] = verify_msi(a.output / 'decompiled.wxs', a.output / 'extracted', I, tables)
     record.update(product_code=product_code, msi_version=msi_version, signing='unsigned',
+                  nsh_ui_included=True, nsh_ui_files=nsh_ui_files,
                   artifacts=[dict(name=msi.name, size=msi.stat().st_size, sha256=hashlib.sha256(msi.read_bytes()).hexdigest())])
     (a.output / 'release.json').write_text(json.dumps(record, indent=2) + '\n')
     (a.output / 'SHA256SUMS').write_text(f'{digest(msi)}  {msi.name}\n')

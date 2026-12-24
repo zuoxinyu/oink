@@ -1,4 +1,4 @@
-import { effect, Image, mount, Scroll, signal, Text, View } from "nsh";
+import { computed, effect, Image, mount, Scroll, signal, Text, View } from "nsh";
 import { Button, Input, Menu, MenuItem, MenuSeparator, Switch, TitleBar, ToastStack, Tooltip } from "nsh/base";
 import { Application, currentWindow, Tray, Window, type WindowRef } from "nsh/desktop";
 import { Oink } from "oink-native";
@@ -21,6 +21,7 @@ import {
   PairDialog, peerName, PillButton, QuitDialog, RefreshButton, RequestsGroup, SearchingDots, SelfInfo, UpgradeDialog,
 } from "./src/pairing";
 import { isMobileOs, microphoneMode } from "./src/present";
+import { LayoutProjectionPreview, type ProjectionEvent } from "./src/projection";
 import { revealSettingsSection, searchSettingsSections, SettingsPage, unlockAsk, UnlockDialog } from "./src/settings";
 import {
   addressDevice, blocked, boot, cards, compactLayout, deviceAction, fail, handleAgentEvent, hideSponsor, invokeCardAction, localIps, motionMode, nearby, network, onboarding,
@@ -32,6 +33,15 @@ import { dismissNewestToast, dismissToast, toasts } from "./src/toast";
 import { buildTrayMenu } from "./src/tray";
 
 let mainWin: WindowRef | null = null;
+const projection = new LayoutProjectionPreview((gesture, placements, affected, ended) =>
+  call("preview_layout_projection", { gesture, placements, affected, ended }),
+);
+
+function handleProjectionEvent(event: ProjectionEvent) {
+  if (event.type === "update") projection.update(event.placements);
+  else if (event.type === "linger") projection.linger();
+  else projection.close();
+}
 
 type Nav = "devices" | "add" | "settings";
 
@@ -348,20 +358,22 @@ function refreshNearbyList() {
 
 function OnboardingLanguage() {
   const p = palette();
-  const anim = popupAnimProps();
-  const current = languageChoice() === "auto"
-    ? tr("跟随系统")
-    : LANGUAGES.find((item) => item.id === languageChoice())?.autonym ?? languageChoice();
+  const anim = computed(popupAnimProps);
+  const current = computed(() =>
+    languageChoice() === "auto"
+      ? tr("跟随系统")
+      : LANGUAGES.find((item) => item.id === languageChoice())?.autonym ?? languageChoice(),
+  );
   return (
     <View class="mr-2 h-12 justify-center" style={enterRise(8, 220, DUR[5]).style}>
       <Menu
         offset={6}
         align="end"
         popupStyle={menuPopupStyle()}
-        popupStartingStyle={anim.popupStartingStyle}
-        popupEndingStyle={anim.popupEndingStyle}
+        popupStartingStyle={anim().popupStartingStyle}
+        popupEndingStyle={anim().popupEndingStyle}
         trigger={
-          <Button class="h-8 w-8 items-center justify-center rounded-lg" accessibilityLabel={tr("语言：{0}", current)} tooltip={tip(current)}>
+          <Button class="h-8 w-8 items-center justify-center rounded-lg" accessibilityLabel={tr("语言：{0}", current())} tooltip={tip(current())}>
             <Image src={uiIcon("globe", p.text2, 16)} style={{ width: 16, height: 16 }} />
           </Button>
         }
@@ -392,18 +404,17 @@ function Onboarding() {
   if (!onboarding()) return null;
   language();
   const p = palette();
-  const sw = switchStyles(p, reportOn(), false, motionScale(motionMode()));
-  const local = prefs() ?? {};
-  const accent = (local.theme_accent?.light ?? "#FF6B8E").toUpperCase();
-  const mode = local.theme_mode ?? "system";
-  const themes: Array<{ value: "system" | "light" | "dark"; label: string }> = [
-    { value: "system", label: tr("跟随系统") },
-    { value: "light", label: tr("浅色") },
-    { value: "dark", label: tr("深色") },
+  const sw = computed(() => switchStyles(p, reportOn(), false, motionScale(motionMode())));
+  const accent = () => ((prefs()?.theme_accent?.light ?? "#FF6B8E") as string).toUpperCase();
+  const mode = () => prefs()?.theme_mode ?? "system";
+  const themes: Array<{ value: "system" | "light" | "dark"; label: () => string }> = [
+    { value: "system", label: () => tr("跟随系统") },
+    { value: "light", label: () => tr("浅色") },
+    { value: "dark", label: () => tr("深色") },
   ];
-  const session = activePair();
-  const pairingNow = welcome() === "connect" && !!session && (pairOpen() || session.phase < 7);
-  const incoming = session?.direction === "incoming" || session?.direction === "in" || session?.dir === "in";
+  const session = () => activePair();
+  const pairingNow = () => welcome() === "connect" && !!session() && (pairOpen() || session().phase < 7);
+  const incoming = () => session()?.direction === "incoming" || session()?.direction === "in" || session()?.dir === "in";
 
   return (
     <View class="absolute bottom-0 left-0 right-0 top-12 z-40" style={{ backgroundColor: p.surface }}>
@@ -412,60 +423,54 @@ function Onboarding() {
           <View class="flex-1 items-center justify-center gap-[18px] px-8 pt-2">
             <Image src={welcomeMark(p)} style={{ width: 84, height: 95, ...enterPop(0.72, 0, "default").style }} />
             <Image src={welcomeWord(p)} style={{ width: 112, height: 45, ...enterRise(8, 120, DUR[5]).style }} />
-            <Text class="text-[12px]" style={{ color: p.text3, ...enterRise(6, 200, DUR[5]).style }}>v{version() || "0.4.0"}</Text>
+            <Text class="text-[12px]" style={{ color: p.text3, ...enterRise(6, 200, DUR[5]).style }}>v{version() || "0.5.0"}</Text>
           </View>
           <View class="items-center gap-[18px] px-8" style={enterRise(10, 180, DUR[5]).style}>
             <View class="items-center gap-2.5">
               <Text class="text-[12px] font-medium" style={{ color: p.text3 }}>{tr("主题色")}</Text>
               <View class="flex-row items-center gap-2.5">
-                {ACCENT_SWATCHES.map((swatch) => {
-                  const on = accent === swatch.color;
-                  return (
-                    <Button
-                      class="h-[30px] w-[30px] items-center justify-center rounded-full"
-                      style={{
-                        backgroundColor: swatch.color,
-                        borderWidth: on ? 2 : 0,
-                        borderColor: on ? p.surface : "transparent",
-                        boxShadow: on ? `0 0 0 2px ${swatch.color}` : "none",
-                      }}
-                      accessibilityLabel={tr(swatch.label)}
-                      onPress={() => { void savePrefs({ theme_accent: { light: swatch.color, dark: swatch.dark } }).catch(fail); }}
-                    >
-                      {on ? <View class="h-2.5 w-2.5 rounded-full bg-white" /> : null}
-                    </Button>
-                  );
-                })}
+                {ACCENT_SWATCHES.map((swatch) => (
+                  <Button
+                    class="h-[30px] w-[30px] items-center justify-center rounded-full"
+                    style={{
+                      backgroundColor: swatch.color,
+                      borderWidth: accent() === swatch.color ? 2 : 0,
+                      borderColor: accent() === swatch.color ? p.surface : "transparent",
+                      boxShadow: accent() === swatch.color ? `0 0 0 2px ${swatch.color}` : "none",
+                    }}
+                    accessibilityLabel={tr(swatch.label)}
+                    onPress={() => { void savePrefs({ theme_accent: { light: swatch.color, dark: swatch.dark } }).catch(fail); }}
+                  >
+                    {accent() === swatch.color ? <View class="h-2.5 w-2.5 rounded-full bg-white" /> : null}
+                  </Button>
+                ))}
               </View>
             </View>
             <View class="items-center gap-2.5">
               <Text class="text-[12px] font-medium" style={{ color: p.text3 }}>{tr("外观")}</Text>
               <View class="flex-row gap-3.5">
-                {themes.map((item) => {
-                  const on = mode === item.value;
-                  return (
-                    <Button
-                      class="items-center gap-2"
-                      accessibilityLabel={item.label}
-                      onPress={() => { void savePrefs({ theme_mode: item.value }).catch(fail); }}
-                    >
-                      <View class="rounded-[14px] p-[2px]" style={{ backgroundColor: on ? p.accent : "transparent" }}>
-                        <View
-                          class="overflow-hidden rounded-[12px]"
-                          style={{
-                            borderWidth: on ? 2 : 1,
-                            borderColor: on ? p.surface : p.line2,
-                          }}
-                        >
-                          <Image src={themeCard(item.value, p.accent)} style={{ width: 128, height: 88 }} />
-                        </View>
+                {themes.map((item) => (
+                  <Button
+                    class="items-center gap-2"
+                    accessibilityLabel={item.label()}
+                    onPress={() => { void savePrefs({ theme_mode: item.value }).catch(fail); }}
+                  >
+                    <View class="rounded-[14px] p-[2px]" style={{ backgroundColor: mode() === item.value ? p.accent : "transparent" }}>
+                      <View
+                        class="overflow-hidden rounded-[12px]"
+                        style={{
+                          borderWidth: mode() === item.value ? 2 : 1,
+                          borderColor: mode() === item.value ? p.surface : p.line2,
+                        }}
+                      >
+                        <Image src={themeCard(item.value, p.accent)} style={{ width: 128, height: 88 }} />
                       </View>
-                      <Text class={`text-[12.5px] ${on ? "font-semibold" : ""}`} style={{ color: on ? p.text : p.text2 }}>
-                        {item.label}
-                      </Text>
-                    </Button>
-                  );
-                })}
+                    </View>
+                    <Text class={`text-[12.5px] ${mode() === item.value ? "font-semibold" : ""}`} style={{ color: mode() === item.value ? p.text : p.text2 }}>
+                      {item.label()}
+                    </Text>
+                  </Button>
+                ))}
               </View>
             </View>
           </View>
@@ -501,8 +506,8 @@ function Onboarding() {
                   </View>
                   <Switch
                     class="h-[26px] w-[44px]"
-                    trackStyle={sw.trackStyle}
-                    thumbStyle={sw.thumbStyle}
+                    trackStyle={sw().trackStyle}
+                    thumbStyle={sw().thumbStyle}
                     checked={reportOn()}
                     onChange={(event) => reportOn.set(event.checked)}
                   />
@@ -541,20 +546,20 @@ function Onboarding() {
         <View class="flex-1">
           <View class="flex-1 items-center px-8 pt-6">
             <View class="w-full max-w-[460px]">
-              {pairingNow ? (
+              {pairingNow() ? (
                 <View>
                   <View class="flex-row items-center gap-2">
                     <Button class="h-8 w-8 items-center justify-center rounded-lg" accessibilityLabel={tr("返回")} onPress={closePair}>
                       <Image src={uiIcon("arrow-left", p.text, 16)} style={{ width: 16, height: 16 }} />
                     </Button>
-                    <Text class="text-[20px] font-semibold" style={{ color: p.text }}>{tr("与 {0} 配对", peerName(session))}</Text>
+                    <Text class="text-[20px] font-semibold" style={{ color: p.text }}>{tr("与 {0} 配对", peerName(session()))}</Text>
                   </View>
                   <Text class="mt-1.5 text-[13.5px] leading-[1.6]" style={{ color: p.text2 }}>
-                    {incoming ? tr("输入对方屏幕上显示的 6 位配对码") : tr("在对方的 Oink 里输入下面的配对码")}
+                    {incoming() ? tr("输入对方屏幕上显示的 6 位配对码") : tr("在对方的 Oink 里输入下面的配对码")}
                   </Text>
                   <View class="mt-5">
                     <PairBody
-                      session={session}
+                      session={session()}
                       shownCode={shownCode()}
                       code={pairCode()}
                       verifying={pairVerifying()}
@@ -627,7 +632,7 @@ function Onboarding() {
             </View>
           </View>
           <View class="items-center gap-2 px-8 pb-[22px] pt-3.5">
-            {pairingNow ? (
+            {pairingNow() ? (
               <Text class="text-[11.5px]" style={{ color: p.text3 }}>{tr("TIPS：遇到问题时，长按 ESC 5 秒可暂停共享")}</Text>
             ) : (
               <Button class="h-8 items-center justify-center px-2" onPress={finishOnboarding}>
@@ -684,7 +689,7 @@ function WindowCaptionButton(props: {
   hoverIcon?: string;
   danger?: boolean;
   label: string;
-  windowControl: "minimize" | "maximize" | "close";
+  windowControl?: "minimize" | "maximize" | "close";
   onPress?: () => void;
 }) {
   const p = palette();
@@ -696,7 +701,7 @@ function WindowCaptionButton(props: {
         backgroundColor: hovered() ? (props.danger ? "#C42B1C" : p.hover) : "transparent",
         ...trEase("background-color", DUR[1], "out"),
       }}
-      desktop={{ windowControl: props.windowControl }}
+      desktop={props.windowControl ? { windowControl: props.windowControl } : { windowDrag: false }}
       accessibilityLabel={props.label}
       onMouseEnter={() => hovered.set(true)}
       onMouseLeave={() => hovered.set(false)}
@@ -778,8 +783,8 @@ function App() {
   const p = palette();
   const win = currentWindow();
   mainWin = win;
-  const matchedNav = searchSettingsSections(query());
-  const hasUpgrade = update()?.phase === "available" || update()?.phase === "ready_to_install";
+  const matchedNav = computed(() => searchSettingsSections(query()));
+  const hasUpgrade = computed(() => update()?.phase === "available" || update()?.phase === "ready_to_install");
   const upgradeNudge = createUpgradeNudge();
   const toggleNavOpen = () => {
     const next = !navOpen();
@@ -799,11 +804,13 @@ function App() {
     return () => {
       clearInterval(timer);
       setPairingListener(null);
+      projection.close();
     };
   });
 
   effect(() => {
     const inSettings = nav() === "settings";
+    if (inSettings) projection.close();
     void setLiveViews({
       stats: false,
       card_signals: true,
@@ -828,7 +835,7 @@ function App() {
     });
   });
 
-  const leaveCard = leaveId() ? cards().find((item) => item.device === leaveId()) : null;
+  const leaveCard = computed(() => (leaveId() ? cards().find((item) => item.device === leaveId()) ?? null : null));
 
   return (
     <View class={`flex-1 ${maximized() ? "" : "p-6"}`}>
@@ -881,7 +888,7 @@ function App() {
               <OnboardingLanguage />
             ) : (
               <View class="flex-row items-center gap-0.5">
-                {hasUpgrade ? (
+                {hasUpgrade() ? (
                   <Button
                     class="mr-1 h-7 flex-row items-center justify-center gap-1.5 rounded-full px-2.5"
                     style={{ backgroundColor: p.warningSoft, ...enterPop(0.6, 0, "default").style, ...upgradeNudge.style }}
@@ -945,8 +952,7 @@ function App() {
                 hoverIcon={winCloseIcon("#FFFFFF")}
                 danger
                 label={tr("关闭")}
-                windowControl="close"
-                onPress={() => win.hide()}
+                onPress={() => { projection.close(); win.hide(); }}
               />
             </View>
           </View>
@@ -1049,25 +1055,25 @@ function App() {
                     ) : null}
                   </View>
                   {SETTINGS_NAV.map((item) => {
-                    const hit = matchedNav.has(item.title);
-                    const active = settingsSection() === item.title && hit;
+                    const hit = () => matchedNav().has(item.title);
+                    const active = () => settingsSection() === item.title && hit();
                     return (
                       <Button
                         class="h-10 flex-row items-center gap-3 rounded-[10px] px-3"
                         style={{
-                          backgroundColor: active ? p.wellHi : "transparent",
-                          opacity: hit ? 1 : 0.38,
+                          backgroundColor: active() ? p.wellHi : "transparent",
+                          opacity: hit() ? 1 : 0.38,
                           ...trColors(DUR[2]),
                         }}
-                        disabled={!hit}
+                        disabled={!hit()}
                         onPress={() => {
                           settingsSection.set(item.title);
                           query.set("");
                           revealSettingsSection(item.title);
                         }}
                       >
-                        <Image src={item.icon(active ? p.text : p.text2, 19)} style={{ width: 19, height: 19 }} />
-                        <Text class={`text-[14px] ${active ? "font-medium" : ""}`} style={{ color: active ? p.text : p.text2 }}>
+                        <Image src={item.icon(active() ? p.text : p.text2, 19)} style={{ width: 19, height: 19 }} />
+                        <Text class={`text-[14px] ${active() ? "font-medium" : ""}`} style={{ color: active() ? p.text : p.text2 }}>
                           {tr(item.title)}
                         </Text>
                       </Button>
@@ -1131,7 +1137,7 @@ function App() {
                 />
               </Scroll>
             ) : (
-              <View class="relative flex-1" focusable onKeyDown={(event) => { if (event.key === "Escape") selected.set(null); }}>
+              <View class="relative flex-1" focusable onKeyDown={(event) => { if (event.key === "Escape") { selected.set(null); projection.close(); } }}>
                 <ArrangementCanvas
                   screens={screens()}
                   cards={cards()}
@@ -1145,6 +1151,7 @@ function App() {
                   canRedo={redoStack().length > 0}
                   onLayout={(size) => canvas.set(size)}
                   onSelect={(id) => { animateLayoutSpring("soft"); selected.set(id); }}
+                  onProjection={handleProjectionEvent}
                   onCommitScreens={(_device, placements) => { animateLayoutSpring("soft"); void commitPlacements(placements); }}
                   onUndo={() => { animateLayoutSpring("soft"); void travel("undo"); }}
                   onRedo={() => { animateLayoutSpring("soft"); void travel("redo"); }}
@@ -1233,14 +1240,15 @@ function App() {
 
         {blocklist() ? <BlockListDialog open onClose={() => blocklist.set(false)} /> : null}
 
-        {leaveCard ? (
+        {leaveCard() ? (
           <LeaveDialog
-            name={leaveCard.name}
-            isSelf={leaveCard.isSelf}
+            name={leaveCard()!.name}
+            isSelf={leaveCard()!.isSelf}
             onCancel={() => leaveId.set(null)}
             onConfirm={() => {
-              const id = leaveCard.device;
-              const isSelf = leaveCard.isSelf;
+              const card = leaveCard()!;
+              const id = card.device;
+              const isSelf = card.isSelf;
               leaveId.set(null);
               void (isSelf ? call("leave_group") : call("remove_member", { device: id }))
                 .then(() => refresh())
@@ -1266,8 +1274,9 @@ mount(() => (
       transparent
       closeOnPress={false}
       shadow
+      ref={(w) => { mainWin = w; }}
       onModeChange={(event) => { animateLayoutSpring("soft"); maximized.set(event.mode === "maximized"); }}
-      onClosePress={() => mainWin?.hide()}
+      onClosePress={() => { projection.close(); (mainWin ?? Window.get("main"))?.hide(); }}
     >
       <App />
     </Window>

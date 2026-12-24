@@ -1,4 +1,4 @@
-import { createMotion, effect, Image, signal, Text, View } from "nsh";
+import { computed, createMotion, effect, Image, signal, Text, View } from "nsh";
 import { Button, Input, OtpInput, Tooltip } from "nsh/base";
 import { Oink } from "oink-native";
 import { call } from "./api";
@@ -309,19 +309,19 @@ export function NearbyRow(props: { peer: any; busy?: boolean; onPair: () => void
 
 export function SelfInfo(props: { onViewAllIps: () => void }) {
   const p = palette();
-  const ips = localIps();
+  const ips = computed(localIps);
   return (
     <View class="mx-2 mb-3 mt-5 gap-1.5 px-2.5">
       <View class="flex-row items-start justify-between gap-3">
         <Text class="text-[12px]" style={{ color: p.text3 }}>{tr("本机 IP")}</Text>
         <View class="items-end gap-0.5">
-          {ips.slice(0, 2).map((ip: string) => (
+          {ips().slice(0, 2).map((ip: string) => (
             <Text class="font-mono text-[12px]" style={{ color: p.text2 }}>{ip}</Text>
           ))}
-          {!ips.length ? <Text class="font-mono text-[12px]" style={{ color: p.text2 }}>—</Text> : null}
-          {ips.length > 2 ? (
-            <Button class="flex-row items-center gap-0.5" accessibilityLabel={tr("查看全部{0}个", ips.length)} onPress={props.onViewAllIps}>
-              <Text class="text-[12px] font-medium" style={{ color: p.accentText }}>{tr("查看全部{0}个", ips.length)}</Text>
+          {!ips().length ? <Text class="font-mono text-[12px]" style={{ color: p.text2 }}>—</Text> : null}
+          {ips().length > 2 ? (
+            <Button class="flex-row items-center gap-0.5" accessibilityLabel={tr("查看全部{0}个", ips().length)} onPress={props.onViewAllIps}>
+              <Text class="text-[12px] font-medium" style={{ color: p.accentText }}>{tr("查看全部{0}个", ips().length)}</Text>
               <Image src={uiIcon("chevron-right", p.accentText, 13)} style={{ width: 13, height: 13 }} />
             </Button>
           ) : null}
@@ -352,9 +352,9 @@ export function ManualSearch(props: {
   onPairFound?: (peer: any) => void;
 }) {
   const p = palette();
-  const defaultPort = String(network()?.port ?? 47470);
-  const ipErr = props.errorField === "ip" || (!!props.error && props.errorField !== "port");
-  const portErr = props.errorField === "port";
+  const defaultPort = () => String(network()?.port ?? 47470);
+  const ipErr = () => props.errorField === "ip" || (!!props.error && props.errorField !== "port");
+  const portErr = () => props.errorField === "port";
   return (
     <View class="gap-2.5">
       <View class="flex-row items-end gap-2.5">
@@ -369,9 +369,9 @@ export function ManualSearch(props: {
               backgroundColor: p.well,
               color: p.text,
               borderWidth: 1.5,
-              borderColor: ipErr ? p.danger : "transparent",
+              borderColor: ipErr() ? p.danger : "transparent",
             }}
-            focusStyle={{ backgroundColor: p.raised, borderColor: ipErr ? p.danger : p.accent }}
+            focusStyle={{ backgroundColor: p.raised, borderColor: ipErr() ? p.danger : p.accent }}
             placeholder="192.168.1.20"
             value={props.ip}
             onChange={(event) => props.onIpChange(event.value.replace(/[^\d.:]/g, "").slice(0, 21))}
@@ -386,10 +386,10 @@ export function ManualSearch(props: {
               backgroundColor: p.well,
               color: p.text,
               borderWidth: 1.5,
-              borderColor: portErr ? p.danger : "transparent",
+              borderColor: portErr() ? p.danger : "transparent",
             }}
-            focusStyle={{ backgroundColor: p.raised, borderColor: portErr ? p.danger : p.accent }}
-            placeholder={defaultPort}
+            focusStyle={{ backgroundColor: p.raised, borderColor: portErr() ? p.danger : p.accent }}
+            placeholder={defaultPort()}
             value={props.port}
             onChange={(event) => props.onPortChange(event.value.replace(/\D/g, "").slice(0, 5))}
             onSubmit={props.onSearch}
@@ -437,86 +437,86 @@ export function PairBody(props: {
   onSubmitCode: (value: string) => void;
 }) {
   const p = palette();
-  const session = props.session;
-  const incoming = session?.direction === "incoming" || session?.direction === "in" || session?.dir === "in";
-  const phase = session?.phase ?? 0;
-  const success = phase === 6 || phase === 7;
+  const incoming = () => {
+    const s = props.session;
+    return s?.direction === "incoming" || s?.direction === "in" || s?.dir === "in";
+  };
+  const success = () => {
+    const phase = props.session?.phase ?? 0;
+    return phase === 6 || phase === 7;
+  };
   const wrongShake = createMotion();
   effect(() => { if (props.wrong) playShake(wrongShake); });
 
-  if (props.failed) {
-    return (
-      <View class="items-center gap-3 py-4" style={enterPop(0.6).style}>
-        <View class="h-12 w-12 items-center justify-center rounded-full" style={{ backgroundColor: p.dangerSoft }}>
-          <Image src={failedXIcon(p.dangerText)} style={{ width: 22, height: 22 }} />
-        </View>
-        <Text class="text-center text-[14px] font-medium" style={{ color: p.dangerText }}>{props.failed}</Text>
-      </View>
-    );
-  }
-
-  if (success) {
-    return (
-      <View class="items-center gap-3 py-4" style={enterPop(0.6).style}>
-        <View class="h-12 w-12 items-center justify-center rounded-full" style={{ backgroundColor: p.successSoft }}>
-          <Image src={uiIcon("check", p.successText, 22)} style={{ width: 22, height: 22 }} />
-        </View>
-        <Text class="text-[14px] font-medium" style={{ color: p.successText }}>{tr("配对成功")}</Text>
-      </View>
-    );
-  }
-
   return (
-    <View class="items-center gap-4 pt-2">
-      {incoming ? (
-        <View class="items-center gap-2.5" style={wrongShake.style}>
-          <OtpInput
-            length={6}
-            value={props.code}
-            disabled={props.verifying}
-            accessibilityLabel={tr("6 位配对码")}
-            class="flex-row gap-2"
-            groupClass="flex-row gap-2"
-            cellClass="h-12 w-12 items-center justify-center rounded-[14px]"
-            cellStyle={{
-              backgroundColor: p.well,
-              borderWidth: 1.5,
-              borderColor: props.wrong ? p.danger : "transparent",
-              color: p.text,
-              fontSize: 20,
-              fontWeight: "600",
-            }}
-            focusStyle={{ borderColor: props.wrong ? p.danger : p.accent, backgroundColor: p.raised }}
-            caretStyle={{ width: 2, height: 20, backgroundColor: p.accent, borderRadius: 1 }}
-            onChange={(event) => props.onCodeChange(event.value)}
-            onComplete={(event) => props.onSubmitCode(event.value)}
-          />
-          {props.verifying ? (
-            <Text class="text-[12.5px]" style={{ color: p.text2 }}>{tr("正在验证…")}</Text>
-          ) : props.wrong ? (
-            <Text class="text-[12.5px] font-medium" style={{ color: p.dangerText }}>{tr("配对码不正确，请重试")}</Text>
-          ) : null}
+    <View>
+      {props.failed ? (
+        <View class="items-center gap-3 py-4" style={enterPop(0.6).style}>
+          <View class="h-12 w-12 items-center justify-center rounded-full" style={{ backgroundColor: p.dangerSoft }}>
+            <Image src={failedXIcon(p.dangerText)} style={{ width: 22, height: 22 }} />
+          </View>
+          <Text class="text-center text-[14px] font-medium" style={{ color: p.dangerText }}>{props.failed}</Text>
+        </View>
+      ) : success() ? (
+        <View class="items-center gap-3 py-4" style={enterPop(0.6).style}>
+          <View class="h-12 w-12 items-center justify-center rounded-full" style={{ backgroundColor: p.successSoft }}>
+            <Image src={uiIcon("check", p.successText, 22)} style={{ width: 22, height: 22 }} />
+          </View>
+          <Text class="text-[14px] font-medium" style={{ color: p.successText }}>{tr("配对成功")}</Text>
         </View>
       ) : (
-        <View class="flex-row gap-2">
-          {(props.shownCode || "······").split("").map((digit: string) => (
-            <View
-              class="h-12 w-12 items-center justify-center rounded-[14px]"
-              style={{ backgroundColor: p.well, borderWidth: 1, borderColor: p.line }}
-            >
-              <Text class="font-mono text-[24px] font-semibold" style={{ color: p.text }}>
-                {digit}
-              </Text>
+        <View class="items-center gap-4 pt-2">
+          {incoming() ? (
+            <View class="items-center gap-2.5" style={wrongShake.style}>
+              <OtpInput
+                length={6}
+                value={props.code}
+                disabled={props.verifying}
+                accessibilityLabel={tr("6 位配对码")}
+                class="flex-row gap-2"
+                groupClass="flex-row gap-2"
+                cellClass="h-12 w-12 items-center justify-center rounded-[14px]"
+                cellStyle={{
+                  backgroundColor: p.well,
+                  borderWidth: 1.5,
+                  borderColor: props.wrong ? p.danger : "transparent",
+                  color: p.text,
+                  fontSize: 20,
+                  fontWeight: "600",
+                }}
+                focusStyle={{ borderColor: props.wrong ? p.danger : p.accent, backgroundColor: p.raised }}
+                caretStyle={{ width: 2, height: 20, backgroundColor: p.accent, borderRadius: 1 }}
+                onChange={(event) => props.onCodeChange(event.value)}
+                onComplete={(event) => props.onSubmitCode(event.value)}
+              />
+              {props.verifying ? (
+                <Text class="text-[12.5px]" style={{ color: p.text2 }}>{tr("正在验证…")}</Text>
+              ) : props.wrong ? (
+                <Text class="text-[12.5px] font-medium" style={{ color: p.dangerText }}>{tr("配对码不正确，请重试")}</Text>
+              ) : null}
             </View>
-          ))}
+          ) : (
+            <View class="flex-row gap-2">
+              {(props.shownCode || "······").split("").map((digit: string) => (
+                <View
+                  class="h-12 w-12 items-center justify-center rounded-[14px]"
+                  style={{ backgroundColor: p.well, borderWidth: 1, borderColor: p.line }}
+                >
+                  <Text class="font-mono text-[24px] font-semibold" style={{ color: p.text }}>
+                    {digit}
+                  </Text>
+                </View>
+              ))}
+            </View>
+          )}
+          <View class="flex-row items-start justify-center gap-1.5 px-1">
+            <Image src={uiIcon("info", p.text3, 16)} style={{ width: 16, height: 16, marginTop: 1 }} />
+            <Text class="flex-1 text-center text-[12px] leading-[1.4]" style={{ color: p.text3 }}>
+              {tr("完成配对后，对方可以远程操控本机，请确保信任此设备")}
+            </Text>
+          </View>
         </View>
       )}
-      <View class="flex-row items-start justify-center gap-1.5 px-1">
-        <Image src={uiIcon("info", p.text3, 16)} style={{ width: 16, height: 16, marginTop: 1 }} />
-        <Text class="flex-1 text-center text-[12px] leading-[1.4]" style={{ color: p.text3 }}>
-          {tr("完成配对后，对方可以远程操控本机，请确保信任此设备")}
-        </Text>
-      </View>
     </View>
   );
 }
@@ -544,19 +544,19 @@ export function PairDialog(props: {
   onClose: () => void;
 }) {
   if (!props.open && !props.manual) return null;
-  const isManual = props.manual && !props.session;
+  const isManual = () => props.manual && !props.session;
   return (
     <DialogFrame
       width={440}
-      title={isManual ? tr("输入 IP 配对") : tr("与 {0} 配对", peerName(props.session))}
-      subtitle={isManual ? undefined : (
+      title={isManual() ? tr("输入 IP 配对") : tr("与 {0} 配对", peerName(props.session))}
+      subtitle={isManual() ? undefined : (
         props.session?.direction === "incoming"
           ? tr("输入对方屏幕上显示的 6 位配对码")
           : tr("在对方的 Oink 里输入下面的配对码")
       )}
       onClose={props.onClose}
     >
-      {isManual ? (
+      {isManual() ? (
         <ManualSearch
           ip={props.ip}
           port={props.port}
@@ -595,14 +595,13 @@ export function AddressDialog() {
   const device = addressDevice();
   if (!device) return null;
   const p = palette();
-  const list = addressList();
-  const defaultPort = String(network()?.port ?? 47470);
-  const current = editIp() || (list[0]?.split(":")[0] ?? "");
-  const currentPort = editPort() || (list[0]?.includes(":") ? list[0].split(":")[1] : defaultPort);
+  const defaultPort = () => String(network()?.port ?? 47470);
+  const current = () => editIp() || (addressList()[0]?.split(":")[0] ?? "");
+  const currentPort = () => editPort() || (addressList()[0]?.includes(":") ? addressList()[0].split(":")[1] : defaultPort());
 
   const submit = () => {
-    const ip = current.trim();
-    const port = Number(currentPort || defaultPort);
+    const ip = current().trim();
+    const port = Number(currentPort() || defaultPort());
     if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(ip)) {
       editErr.set(tr("请输入有效的 IPv4 地址，例如 192.168.1.20"));
       return;
@@ -632,7 +631,7 @@ export function AddressDialog() {
             class="h-10 rounded-[14px] px-3.5 text-[15px]"
             style={{ backgroundColor: p.well, color: p.text, borderWidth: 1.5, borderColor: editErr() ? p.danger : "transparent" }}
             focusStyle={{ backgroundColor: p.raised, borderColor: p.accent }}
-            value={current}
+            value={current()}
             onChange={(event) => { editIp.set(event.value.replace(/[^\d.]/g, "").slice(0, 15)); editErr.set(null); }}
             onSubmit={submit}
           />
@@ -643,8 +642,8 @@ export function AddressDialog() {
             class="h-10 rounded-[14px] px-3.5 text-[15px]"
             style={{ backgroundColor: p.well, color: p.text, borderWidth: 1.5, borderColor: "transparent" }}
             focusStyle={{ backgroundColor: p.raised, borderColor: p.accent }}
-            value={currentPort}
-            placeholder={defaultPort}
+            value={currentPort()}
+            placeholder={defaultPort()}
             onChange={(event) => { editPort.set(event.value.replace(/\D/g, "").slice(0, 5)); editErr.set(null); }}
             onSubmit={submit}
           />
@@ -668,14 +667,14 @@ export function AddressDialog() {
 export function AllIpsDialog(props: { open: boolean; onClose: () => void }) {
   if (!props.open) return null;
   const p = palette();
-  const ips = localIps();
+  const ips = computed(localIps);
   return (
     <DialogFrame width={360} title={tr("本机 IP 地址")} onClose={props.onClose}>
       <View>
-        {ips.map((ip: string, index: number) => (
+        {ips().map((ip: string, index: number) => (
           <View
             class="flex-row items-center justify-between py-2.5"
-            style={{ borderBottomWidth: index === ips.length - 1 ? 0 : 1, borderBottomColor: p.line }}
+            style={{ borderBottomWidth: index === ips().length - 1 ? 0 : 1, borderBottomColor: p.line }}
           >
             <Text class="font-mono text-[13.5px] font-medium" style={{ color: p.text }}>{ip}</Text>
           </View>
@@ -697,8 +696,10 @@ export function CreateLayoutDialog(props: {
 }) {
   if (!props.open) return null;
   const p = palette();
-  const taken = (profiles()?.profiles ?? []).map((item: any) => (typeof item.name === "string" ? item.name : item.name?.value ?? "")).filter(Boolean);
-  const problem = props.name.length > 0 ? profileNameProblem(props.name, taken) : null;
+  const taken = computed(() =>
+    (profiles()?.profiles ?? []).map((item: any) => (typeof item.name === "string" ? item.name : item.name?.value ?? "")).filter(Boolean),
+  );
+  const problem = computed(() => (props.name.length > 0 ? profileNameProblem(props.name, taken()) : null));
   return (
     <DialogFrame
       width={400}
@@ -710,14 +711,14 @@ export function CreateLayoutDialog(props: {
         <Text class="text-[13px] font-semibold" style={{ color: p.text2 }}>{tr("布局名称")}</Text>
         <Input
           class="h-10 rounded-[14px] px-3.5 text-[15px]"
-          style={{ backgroundColor: p.well, color: p.text, borderWidth: 1.5, borderColor: problem ? p.danger : "transparent" }}
-          focusStyle={{ backgroundColor: p.raised, borderColor: problem ? p.danger : p.accent }}
+          style={{ backgroundColor: p.well, color: p.text, borderWidth: 1.5, borderColor: problem() ? p.danger : "transparent" }}
+          focusStyle={{ backgroundColor: p.raised, borderColor: problem() ? p.danger : p.accent }}
           placeholder={tr("例如：办公室")}
           value={props.name}
           onChange={(event) => props.onNameChange(event.value)}
-          onSubmit={() => { if (!profileNameProblem(props.name, taken)) props.onSubmit(props.name.trim()); }}
+          onSubmit={() => { if (!profileNameProblem(props.name, taken())) props.onSubmit(props.name.trim()); }}
         />
-        {problem ? <Text class="text-[12.5px] font-medium" style={{ color: p.dangerText }}>{problem}</Text> : null}
+        {problem() ? <Text class="text-[12.5px] font-medium" style={{ color: p.dangerText }}>{problem()}</Text> : null}
       </View>
       <View class="mt-2 flex-row gap-2.5">
         <PillButton label={tr("取消")} flex onPress={props.onClose} />
@@ -725,7 +726,7 @@ export function CreateLayoutDialog(props: {
           label={tr("新建")}
           variant="accent"
           flex
-          disabled={!!profileNameProblem(props.name, taken)}
+          disabled={!!profileNameProblem(props.name, taken())}
           onPress={() => props.onSubmit(props.name.trim())}
         />
       </View>
@@ -736,7 +737,6 @@ export function CreateLayoutDialog(props: {
 export function BlockListDialog(props: { open: boolean; onClose: () => void }) {
   if (!props.open) return null;
   const p = palette();
-  const list = blocked();
   return (
     <DialogFrame
       width={420}
@@ -745,10 +745,10 @@ export function BlockListDialog(props: { open: boolean; onClose: () => void }) {
       onClose={props.onClose}
     >
       <View class="gap-1">
-        {list.map((item: any, index: number) => (
+        {blocked().map((item: any, index: number) => (
           <View
             class="flex-row items-center justify-between py-2.5"
-            style={{ borderBottomWidth: index === list.length - 1 ? 0 : 1, borderBottomColor: p.line }}
+            style={{ borderBottomWidth: index === blocked().length - 1 ? 0 : 1, borderBottomColor: p.line }}
           >
             <Text class="text-[14px]" style={{ color: p.text }}>{item.name ?? item.device ?? item.id}</Text>
             <Button
@@ -766,7 +766,7 @@ export function BlockListDialog(props: { open: boolean; onClose: () => void }) {
             </Button>
           </View>
         ))}
-        {!list.length ? (
+        {!blocked().length ? (
           <Text class="py-3 text-center text-[13px]" style={{ color: p.text3 }}>{tr("没有屏蔽的设备")}</Text>
         ) : null}
       </View>
@@ -827,32 +827,33 @@ export function QuitDialog(props: {
 export function UpgradeDialog(props: { open: boolean; onClose: () => void }) {
   if (!props.open) return null;
   const p = palette();
-  const info = update();
-  const notes = info?.release_notes ?? info?.notes ?? "";
-  const available = info?.available_version ?? info?.version ?? "";
+  const info = () => update();
+  const notes = () => info()?.release_notes ?? info()?.notes ?? "";
+  const available = () => info()?.available_version ?? info()?.version ?? "";
   return (
     <DialogFrame
       width={440}
-      title={available ? tr("发现新版本 {0}", available) : tr("更新 Oink")}
-      subtitle={info?.summary ?? tr("建议升级到最新版本以获得更好的体验和兼容性。")}
+      title={available() ? tr("发现新版本 {0}", available()) : tr("更新 Oink")}
+      subtitle={info()?.summary ?? tr("建议升级到最新版本以获得更好的体验和兼容性。")}
       onClose={props.onClose}
     >
-      {notes ? (
+      {notes() ? (
         <View class="max-h-[180px] rounded-[14px] p-3" style={{ backgroundColor: p.well }}>
-          <Text class="text-[12.5px] leading-[1.45]" style={{ color: p.text2 }}>{String(notes)}</Text>
+          <Text class="text-[12.5px] leading-[1.45]" style={{ color: p.text2 }}>{String(notes())}</Text>
         </View>
       ) : null}
       <View class="mt-2 flex-row gap-2.5">
         <PillButton label={tr("稍后")} flex onPress={props.onClose} />
         <PillButton
-          label={info?.phase === "ready_to_install" ? tr("立即重启安装") : tr("前往下载")}
+          label={info()?.phase === "ready_to_install" ? tr("立即重启安装") : tr("前往下载")}
           variant="accent"
           flex
           onPress={() => {
-            if (info?.phase === "ready_to_install") {
+            const cur = info();
+            if (cur?.phase === "ready_to_install") {
               void call("update", { command: { type: "install" } }).catch(fail);
-            } else if (info?.download_url) {
-              void Oink.openUrl(info.download_url).catch(fail);
+            } else if (cur?.download_url) {
+              void Oink.openUrl(cur.download_url).catch(fail);
             } else {
               void call("update", { command: { type: "download" } }).then(() => refresh()).catch(fail);
             }

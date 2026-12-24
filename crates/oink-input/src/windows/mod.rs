@@ -36,6 +36,7 @@ mod source_release_desktop_tests;
 mod task_view;
 pub(crate) mod text_focus;
 mod touchpad;
+mod touchpad_suppress;
 pub(crate) mod trace;
 mod warp;
 mod wheel_origin;
