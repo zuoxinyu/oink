@@ -11,7 +11,7 @@ import { DialogFrame, PillButton } from "./pairing";
 import { profileName, profileNameProblem } from "./present";
 import {
   audio, audioQuality, autoUnlock, cacheBytes, cards, clipboard, diagnostics, fail, hideSponsor, input, keymapTarget, launch, micPlugin,
-  motionMode, prefs, profiles, proxyCacheBytes, quality, received, refresh, report, saveInput, savePrefs, savePresentation,
+  motionMode, prefs, profiles, proxyCacheBytes, quality, received, refresh, report, requestId, saveInput, savePrefs, savePresentation,
   screens, selfId, transform, update, version,
 } from "./state";
 import { ACCENT_SWATCHES, accentHexSignal, chartColors, motionScale, palette, switchStyles, withAlpha } from "./theme";
@@ -1358,7 +1358,7 @@ export function SettingsPage(props: { query: string; section?: string; onAbout: 
                               onPress={() => {
                                 if (problem) return;
                                 void call("rename_layout_profile", {
-                                  request_id: `nsh-${Date.now()}`,
+                                  request_id: requestId(),
                                   profile_id: profile.id,
                                   name: renameDraft().trim(),
                                   expected_catalog_token: profiles()?.catalog_token,
@@ -1451,7 +1451,7 @@ export function SettingsPage(props: { query: string; section?: string; onAbout: 
               disabled={profiles()?.readiness !== "ready"}
               onChange={(value) => {
                 void call("set_sync_system_arrangement", {
-                  request_id: `nsh-${Date.now()}`,
+                  request_id: requestId(),
                   device: selfId(),
                   expected_preference_token: arrangement()?.preference_token,
                   enabled: value,
@@ -1469,7 +1469,7 @@ export function SettingsPage(props: { query: string; section?: string; onAbout: 
               disabled={!arrangement()?.sync_system_arrangement}
               onChange={(value) => {
                 void call("set_disable_hidden_displays", {
-                  request_id: `nsh-${Date.now()}`,
+                  request_id: requestId(),
                   device: selfId(),
                   expected_preference_token: arrangement()?.preference_token,
                   enabled: value,
@@ -2149,7 +2149,7 @@ export function SettingsPage(props: { query: string; section?: string; onAbout: 
                 const target = deleteProfileAsk()!;
                 deleteProfileAsk.set(null);
                 void call("delete_layout_profile", {
-                  request_id: `nsh-${Date.now()}`,
+                  request_id: requestId(),
                   profile_id: target.id,
                   expected_catalog_token: profiles()?.catalog_token,
                 }).then(() => refresh()).catch(fail);

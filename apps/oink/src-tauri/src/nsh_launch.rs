@@ -33,6 +33,17 @@ fn start_backend() {
 }
 
 fn launch() -> Result<i32, String> {
+    let data_dir = oink_foundation::paths::data_dir();
+    let remote = oink_agent::remote::RemoteApi::new(data_dir.clone());
+    if oink_agent::instance::is_ui_running(&data_dir) == Some(true) {
+        let background =
+            oink_autostart::launched_at_login() || std::env::args().any(|arg| arg == "--background");
+        if !background {
+            use oink_agent::api::AgentApi;
+            let _ = remote.show_window();
+        }
+        return Ok(0);
+    }
     start_backend();
     let ui = ui_executable()?;
     let mut command = if ui.extension().and_then(|ext| ext.to_str()) == Some("cmd") {

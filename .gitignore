@@ -5,6 +5,8 @@ dist/
 .release-tools/
 __pycache__/
 *.log
+# NSH generated outputs (apps/oink-nsh/.nsh and the packaging .nsh at the repo root)
+.nsh/
 
 # OS / editor
 .DS_Store

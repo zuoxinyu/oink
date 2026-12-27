@@ -24,9 +24,9 @@ import { isMobileOs, microphoneMode } from "./src/present";
 import { LayoutProjectionPreview, type ProjectionEvent } from "./src/projection";
 import { revealSettingsSection, searchSettingsSections, SettingsPage, unlockAsk, UnlockDialog } from "./src/settings";
 import {
-  addressDevice, blocked, boot, cards, compactLayout, deviceAction, fail, handleAgentEvent, hideSponsor, invokeCardAction, localIps, motionMode, nearby, network, onboarding,
+  addressDevice, alreadyRunning, blocked, boot, cards, compactLayout, deviceAction, fail, handleAgentEvent, hideSponsor, localIps, motionMode, nearby, network, onboarding,
   onboardingReplay, overview, pairings, prefs, profiles, refresh, refreshNetwork, requestId, requests, savePrefs, savePresentation,
-  screens, setLiveViews, setMicrophoneVolume, setPairingListener, setSpeakerVolume, status, update, upgradeOpen, version, wallpapers, type Card,
+  screens, setAlreadyRunningListener, setLiveViews, setMicrophoneVolume, setPairingListener, setShowWindowListener, setSpeakerVolume, status, update, upgradeOpen, version, wallpapers, invokeCardAction, type Card,
 } from "./src/state";
 import { ACCENT_SWATCHES, motionScale, palette, switchStyles } from "./src/theme";
 import { dismissNewestToast, dismissToast, toasts } from "./src/toast";
@@ -795,8 +795,21 @@ function App() {
 
   effect(() => {
     setPairingListener(() => applyPairingSnapshot(pairings()));
-    void boot().then(() => applyPairingSnapshot(pairings()));
+    setShowWindowListener(() => {
+      const target = mainWin ?? Window.get("main");
+      target?.show();
+      target?.focus();
+    });
+    setAlreadyRunningListener(() => {
+      const target = mainWin ?? Window.get("main");
+      target?.hide();
+      Application.quit();
+    });
+    void boot().then(() => {
+      if (!alreadyRunning()) applyPairingSnapshot(pairings());
+    });
     const timer = setInterval(() => {
+      if (alreadyRunning()) return;
       const raw = Oink.takeEvents();
       const events = JSON.parse(raw) as string[];
       for (const item of events) handleAgentEvent(item);
@@ -804,11 +817,14 @@ function App() {
     return () => {
       clearInterval(timer);
       setPairingListener(null);
+      setShowWindowListener(null);
+      setAlreadyRunningListener(null);
       projection.close();
     };
   });
 
   effect(() => {
+    if (alreadyRunning()) return;
     const inSettings = nav() === "settings";
     if (inSettings) projection.close();
     void setLiveViews({
@@ -821,6 +837,7 @@ function App() {
   });
 
   effect(() => {
+    if (alreadyRunning()) return;
     if (prefs()?.show_status_icon === false) {
       Tray.set(null);
       return;
@@ -828,8 +845,8 @@ function App() {
     Tray.set({
       tooltip: "Oink",
       menu: buildTrayMenu(cards(), {
-        onShow: () => win.show(),
-        onAbout: () => { about.set(true); win.show(); },
+        onShow: () => { win.show(); win.focus(); },
+        onAbout: () => { about.set(true); win.show(); win.focus(); },
         onQuit: () => Application.quit(),
       }),
     });

@@ -266,9 +266,21 @@ let cardsStream: string | null = null;
 let cardsRevision = "";
 let signalsSampledAt = -1;
 let pairingListener: (() => void) | null = null;
+let showWindowListener: (() => void) | null = null;
+let alreadyRunningListener: (() => void) | null = null;
+
+export const alreadyRunning = signal(false);
 
 export function setPairingListener(fn: (() => void) | null) {
   pairingListener = fn;
+}
+
+export function setShowWindowListener(fn: (() => void) | null) {
+  showWindowListener = fn;
+}
+
+export function setAlreadyRunningListener(fn: (() => void) | null) {
+  alreadyRunningListener = fn;
 }
 
 export function setLiveViews(views: {
@@ -543,6 +555,9 @@ export function handleAgentEvent(raw: string) {
     case "emergency_stop":
       void refreshCardsOnly().catch(() => undefined);
       return;
+    case "show_window":
+      showWindowListener?.();
+      return;
     default:
       return;
   }
@@ -616,7 +631,17 @@ async function refreshNow() {
 export async function boot() {
   await loadPresentationPrefs();
   try {
-    const info = JSON.parse(await Oink.start()) as { version?: string; build?: string | null };
+    const info = JSON.parse(await Oink.start()) as {
+      version?: string;
+      build?: string | null;
+      already_running?: boolean;
+    };
+    if (info.already_running) {
+      alreadyRunning.set(true);
+      alreadyRunningListener?.();
+      return;
+    }
+    alreadyRunning.set(false);
     version.set(info.version ?? "");
     build.set(info.build ?? null);
     await refresh();
@@ -703,8 +728,28 @@ export function localIps() {
   return list.map((item: any) => (typeof item === "string" ? item : String(item?.ip ?? item?.address ?? ""))).filter(Boolean);
 }
 
-export function requestId() {
-  return `nsh-${Date.now()}-${Math.floor(Math.random() * 10000)}`;
+export function requestId(): string {
+  const c = (globalThis as { crypto?: { randomUUID?: () => string; getRandomValues?: (a: Uint8Array) => Uint8Array } }).crypto;
+  if (typeof c?.randomUUID === "function") return c.randomUUID();
+  const bytes = new Uint8Array(16);
+  if (typeof c?.getRandomValues === "function") {
+    c.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < 16; i += 1) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  bytes[6] = (bytes[6]! & 0x0f) | 0x40;
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+function assertControlReply(reply: any) {
+  if (reply?.type !== "device_control_completed") return;
+  const outcome = reply.data?.result?.outcome;
+  if (outcome === "failed" || outcome === "refused") {
+    const reason = reply.data?.result?.reason ?? outcome;
+    throw new Error(typeof reason === "string" ? reason : JSON.stringify(reason));
+  }
 }
 
 /** Matches apps/oink/src/devices/project.ts resourceAction (camelCase contract keys). */
@@ -749,7 +794,8 @@ export function deviceAction(card: Card, resource: string, desired: string): Car
 
 export async function invokeCardAction(action: CardAction | null | undefined) {
   if (!action || action.kind !== "invoke" || !action.token) return false;
-  await call("invoke_device_card_action", { requestId: requestId(), token: action.token });
+  const reply = await call<any>("invoke_device_card_action", { requestId: requestId(), token: action.token });
+  assertControlReply(reply);
   await refresh();
   return true;
 }
@@ -760,23 +806,25 @@ export async function setSpeakerVolume(card: Card, volumePercent: number, muted:
   const exit = exitVolume()?.receiverDevice === card.device ? exitVolume() : null;
   const isExit = s.icon === "exit" || s.configuredMode === "receiver";
   if (isExit && exit?.versionToken) {
-    await call("set_exit_volume", {
+    const reply = await call<any>("set_exit_volume", {
       requestId: requestId(),
       versionToken: exit.versionToken,
       volumePercent: Math.round(volumePercent),
       muted,
     });
+    assertControlReply(reply);
     await refreshCardsOnly();
     return;
   }
   if (s.forwardingControlsToken) {
-    await call("set_forwarding_controls", {
+    const reply = await call<any>("set_forwarding_controls", {
       requestId: requestId(),
       versionToken: s.forwardingControlsToken,
       volumePercent: Math.round(volumePercent),
       muted,
       ...(deferPersistence ? { deferPersistence: true } : {}),
     });
+    assertControlReply(reply);
     if (!deferPersistence) await refreshCardsOnly();
   }
 }
@@ -784,21 +832,24 @@ export async function setSpeakerVolume(card: Card, volumePercent: number, muted:
 export async function setMicrophoneVolume(card: Card, volumePercent: number, muted: boolean, deferPersistence = false) {
   const mic = card.status?.microphone;
   if (!mic?.controlsToken) return;
-  await call("set_forwarding_controls", {
+  const reply = await call<any>("set_forwarding_controls", {
     requestId: requestId(),
     versionToken: mic.controlsToken,
     volumePercent: Math.round(volumePercent),
     muted,
     ...(deferPersistence ? { deferPersistence: true } : {}),
   });
+  assertControlReply(reply);
   if (!deferPersistence) await refreshCardsOnly();
 }
 
 export async function setDevicePause(card: Card, paused: boolean) {
   if (card.isSelf) {
-    await call("set_local_paused", { requestId: requestId(), paused });
+    const reply = await call<any>("set_local_paused", { requestId: requestId(), paused });
+    assertControlReply(reply);
   } else if (card.pause?.action?.token) {
-    await call("set_device_paused", { requestId: requestId(), token: card.pause.action.token, paused });
+    const reply = await call<any>("set_device_paused", { requestId: requestId(), token: card.pause.action.token, paused });
+    assertControlReply(reply);
   }
   await refresh();
 }

@@ -1,7 +1,7 @@
 import type { MenuItem } from "nsh/desktop";
 import { call } from "./api";
 import { tr } from "./i18n";
-import { exitVolume, fail, invokeCardAction, refresh, type Card, type CardAction } from "./state";
+import { exitVolume, fail, invokeCardAction, refresh, setDevicePause, type Card, type CardAction } from "./state";
 
 function invokable(action: CardAction | null | undefined): boolean {
   return action?.kind === "invoke" && !!action.token;
@@ -139,7 +139,8 @@ export function buildTrayMenu(
       label: paused ? tr("恢复共享") : tr("暂停共享"),
       disabled: !pauseEnabled,
       onSelect: () => {
-        void invokeCardAction(pause?.action).catch(fail);
+        if (self) void setDevicePause(self, !paused).catch(fail);
+        else void invokeCardAction(pause?.action).catch(fail);
       },
     },
     { type: "separator" },

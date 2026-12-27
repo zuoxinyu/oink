@@ -15,6 +15,7 @@ use ipc::IpcClient;
 
 static EVENTS: OnceLock<Arc<Mutex<Vec<String>>>> = OnceLock::new();
 static IPC_CLIENT: Mutex<Option<Arc<IpcClient>>> = Mutex::new(None);
+static UI_LOCK: OnceLock<ipc::UiLock> = OnceLock::new();
 static WATCH: OnceLock<()> = OnceLock::new();
 static AGENT: OnceLock<PathBuf> = OnceLock::new();
 
@@ -72,25 +73,61 @@ fn native(registry: &mut Registry) {
     registry.module::<Oink>();
 }
 
-fn start_json(version: &str, build: Option<String>, backend: &str) -> Result<String, String> {
+fn start_json(version: &str, build: Option<String>, backend: &str, already_running: bool) -> Result<String, String> {
     serde_json::to_string(&serde_json::json!({
         "backend": backend,
         "platform": if cfg!(windows) { "windows" } else if cfg!(target_os = "macos") { "macos" } else { "linux" },
         "version": version,
         "build": build,
         "open_update_failure": false,
+        "already_running": already_running,
     }))
     .map_err(|e| e.to_string())
+}
+
+fn notify_running_ui(data_dir: &Path, candidates: &[PathBuf]) {
+    for agent in candidates {
+        let Some(dir) = agent.parent() else { continue };
+        let Some(build) = ipc::read_build_identity(dir) else { continue };
+        if IpcClient::send_show_window(data_dir, &build).is_ok() {
+            return;
+        }
+    }
+    for agent in candidates {
+        if hidden_command(agent)
+            .args(["call", "show_window"])
+            .output()
+            .is_ok_and(|out| out.status.success())
+        {
+            return;
+        }
+    }
 }
 
 fn start_now() -> Result<String, String> {
     if let Some(client) = IPC_CLIENT.lock().unwrap_or_else(|e| e.into_inner()).clone() {
         let b = client.build();
-        return start_json(&b.version, Some(b.build.clone()), "ipc");
+        return start_json(&b.version, Some(b.build.clone()), "ipc", false);
     }
 
     let data_dir = ipc::data_dir()?;
     let candidates = agent_candidates();
+
+    if UI_LOCK.get().is_none() {
+        match ipc::acquire_ui_lock(&data_dir) {
+            Ok(lock) => {
+                let _ = UI_LOCK.set(lock);
+            }
+            Err(ipc::UiLockError::AlreadyRunning) => {
+                notify_running_ui(&data_dir, &candidates);
+                return start_json(env!("CARGO_PKG_VERSION"), None, "already_running", true);
+            }
+            Err(ipc::UiLockError::Io(err)) => {
+                return Err(format!("无法获取界面单实例锁：{err}"));
+            }
+        }
+    }
+
     let mut last_error: Option<String> = None;
 
     // 1. Prefer direct local IPC using build identity from oink-build.json / installed.json.
@@ -101,7 +138,7 @@ fn start_now() -> Result<String, String> {
             Ok(client) => {
                 let _ = AGENT.set(agent.clone());
                 *IPC_CLIENT.lock().unwrap_or_else(|e| e.into_inner()) = Some(client);
-                return start_json(&build.version, Some(build.build), "ipc");
+                return start_json(&build.version, Some(build.build), "ipc", false);
             }
             Err(err) => last_error = Some(err),
         }
@@ -112,7 +149,7 @@ fn start_now() -> Result<String, String> {
     let _ = AGENT.set(agent.clone());
     watch_events_cli(&agent);
     let (version, build) = product_info(&agent);
-    start_json(&version, build, "agent")
+    start_json(&version, build, "agent", false)
 }
 
 fn set_live_views_now(views: &str) -> Result<(), String> {
@@ -168,6 +205,17 @@ fn attribution_now(path: &str) -> Result<String, String> {
     Err("无法读取许可文件".into())
 }
 
+fn hidden_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut command = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+}
+
 fn call_now(request: &str) -> Result<String, String> {
     let value: serde_json::Value = serde_json::from_str(request).map_err(|e| e.to_string())?;
     let method = value
@@ -180,7 +228,7 @@ fn call_now(request: &str) -> Result<String, String> {
         return client.call(method, params);
     }
 
-    let mut command = Command::new(AGENT.get().cloned().map(Ok).unwrap_or_else(agent_exe)?);
+    let mut command = hidden_command(AGENT.get().cloned().map(Ok).unwrap_or_else(agent_exe)?);
     command.arg("call").arg(method);
     if let Some(params) = params {
         command.arg(params.to_string());
@@ -201,7 +249,7 @@ fn watch_events_cli(agent: &Path) {
     let agent = agent.to_path_buf();
     let events = events_buf();
     std::thread::spawn(move || {
-        let Ok(mut child) = Command::new(agent).arg("events").stdout(Stdio::piped()).spawn() else {
+        let Ok(mut child) = hidden_command(&agent).arg("events").stdout(Stdio::piped()).spawn() else {
             return;
         };
         let Some(stdout) = child.stdout.take() else {
@@ -262,7 +310,7 @@ fn agent_exe() -> Result<PathBuf, String> {
 fn reachable_agent(candidates: &[PathBuf]) -> Result<PathBuf, String> {
     let mut last = "找不到 oink-agent。请先构建服务程序。".to_string();
     for agent in candidates {
-        match Command::new(agent).arg("status").output() {
+        match hidden_command(agent).arg("status").output() {
             Ok(status) if status.status.success() => return Ok(agent.clone()),
             Ok(_) => last = "Cannot reach the Oink backend".into(),
             Err(error) => last = format!("无法启动 oink-agent：{error}"),
@@ -277,7 +325,7 @@ fn open_url_now(url: &str) -> Result<(), String> {
     }
     #[cfg(windows)]
     {
-        Command::new("cmd")
+        hidden_command("cmd")
             .args(["/C", "start", "", url])
             .spawn()
             .map_err(|e| e.to_string())?;

@@ -446,6 +446,28 @@ impl IpcClient {
         Err(CallError::Io(format!("未知 IPC 应答：{line}")))
     }
 
+    pub fn send_show_window(data_dir: &Path, build: &BuildIdentity) -> Result<(), String> {
+        let endpoint = Endpoint::read(data_dir)?;
+        let mut conn = PooledConn::open(&endpoint)?;
+        let _ = conn.stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT));
+        let envelope = json!({
+            "token": conn.token,
+            "build": build.to_json(),
+            "call": { "method": "show_window" },
+        });
+        write_json_line(&conn.stream, &envelope).map_err(|e| e.to_string())?;
+        let mut line = String::new();
+        if conn.reader.read_line(&mut line).map_err(|e| e.to_string())? == 0 {
+            return Err("后台未应答 show_window".into());
+        }
+        let reply: Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
+        if reply.get("ok").is_some() {
+            Ok(())
+        } else {
+            Err(format!("show_window 失败：{reply}"))
+        }
+    }
+
     fn open_subscription(&self) -> Result<(Arc<LocalStream>, BufReader<SharedReader>), String> {
         let endpoint = Endpoint::read(&self.data_dir)?;
         let stream = Arc::new(connect_address(&endpoint.address, HANDSHAKE_TIMEOUT).map_err(|e| e.to_string())?);
@@ -535,6 +557,38 @@ impl IpcClient {
             stream = next_stream;
             reader = next_reader;
         }
+    }
+}
+
+#[derive(Debug)]
+pub enum UiLockError {
+    AlreadyRunning,
+    Io(String),
+}
+
+/// Exclusive kernel file lock on `<data_dir>/ui.lock`, interoperable with
+/// `oink_agent::instance::acquire_ui` and `is_ui_running`. Released on drop
+/// or process death.
+#[derive(Debug)]
+pub struct UiLock {
+    file: std::fs::File,
+}
+
+pub fn acquire_ui_lock(data_dir: &Path) -> Result<UiLock, UiLockError> {
+    std::fs::create_dir_all(data_dir).map_err(|e| UiLockError::Io(e.to_string()))?;
+    let path = data_dir.join("ui.lock");
+    #[cfg(windows)]
+    {
+        win_pipe::acquire_ui_lock(&path)
+    }
+    #[cfg(unix)]
+    {
+        unix_sock::acquire_ui_lock(&path)
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = path;
+        Err(UiLockError::Io("unsupported platform".into()))
     }
 }
 
@@ -798,6 +852,49 @@ mod win_pipe {
         Ok(())
     }
 
+    pub fn acquire_ui_lock(path: &Path) -> Result<UiLock, UiLockError> {
+        // Share READ|WRITE (no DELETE), matching oink-foundation's open_private_lock,
+        // and lock byte [0, 1) exclusively nonblocking to match fs2 / oink_agent::instance.
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .share_mode(3)
+            .open(path)
+            .map_err(|e| UiLockError::Io(e.to_string()))?;
+        let mut op = Overlapped::default();
+        // SAFETY: live file handle and stack Overlapped; nonblocking exclusive lock on byte 0.
+        let locked = unsafe {
+            LockFileEx(
+                file.as_raw_handle(),
+                LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
+                0,
+                1,
+                0,
+                &mut op,
+            )
+        };
+        if locked == 0 {
+            let err = io::Error::last_os_error();
+            if err.raw_os_error() == Some(ERROR_LOCK_VIOLATION) {
+                return Err(UiLockError::AlreadyRunning);
+            }
+            return Err(UiLockError::Io(err.to_string()));
+        }
+        Ok(UiLock { file })
+    }
+
+    impl Drop for UiLock {
+        fn drop(&mut self) {
+            let mut op = Overlapped::default();
+            // SAFETY: unlocks the byte range acquired in `acquire_ui_lock`.
+            unsafe {
+                let _ = UnlockFileEx(self.file.as_raw_handle(), 0, 1, 0, &mut op);
+            }
+        }
+    }
+
     pub fn connect(path: &str, pid: u32, timeout: Duration) -> io::Result<PipeStream> {
         let mut last = io::Error::new(io::ErrorKind::WouldBlock, "all local IPC connections are occupied");
         for slot in 0..SLOTS {
@@ -867,10 +964,50 @@ mod unix_sock {
         Ok(())
     }
 
+    pub fn acquire_ui_lock(path: &Path) -> Result<UiLock, UiLockError> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(path)
+            .map_err(|e| UiLockError::Io(e.to_string()))?;
+        match file.try_lock() {
+            Ok(()) => Ok(UiLock { file }),
+            Err(std::fs::TryLockError::WouldBlock) => Err(UiLockError::AlreadyRunning),
+            Err(std::fs::TryLockError::Error(err)) => Err(UiLockError::Io(err.to_string())),
+        }
+    }
+
+    impl Drop for UiLock {
+        fn drop(&mut self) {
+            let _ = self.file.unlock();
+        }
+    }
+
     pub fn connect(path: &str, timeout: Duration) -> io::Result<UnixStream> {
         let stream = UnixStream::connect(path)?;
         stream.set_read_timeout(Some(timeout))?;
         stream.set_write_timeout(Some(timeout))?;
         Ok(stream)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ui_lock_rejects_second_holder_and_releases_on_drop() {
+        let dir = std::env::temp_dir().join(format!("oink-nsh-ui-lock-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let first = acquire_ui_lock(&dir).expect("first acquire succeeds");
+        assert!(matches!(acquire_ui_lock(&dir), Err(UiLockError::AlreadyRunning)));
+        drop(first);
+        let second = acquire_ui_lock(&dir).expect("re-acquire succeeds after drop");
+        drop(second);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
