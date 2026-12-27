@@ -1,7 +1,10 @@
 import type { MenuItem } from "nsh/desktop";
 import { call } from "./api";
 import { tr } from "./i18n";
-import { exitVolume, fail, invokeCardAction, refresh, setDevicePause, type Card, type CardAction } from "./state";
+import {
+  exitVolume, fail, invokeCardAction, refresh, screens, setDevicePause, setDeviceScreensHidden,
+  type Card, type CardAction,
+} from "./state";
 
 function invokable(action: CardAction | null | undefined): boolean {
   return action?.kind === "invoke" && !!action.token;
@@ -65,7 +68,8 @@ export function buildTrayMenu(
   const locked = !!status?.cursor?.lockedDevice;
   const lockEnabled = !!status && status.cursor?.context !== "unknown" && status.cursor?.context !== "localPaused";
 
-  const hidden = status?.screen.configuredMode === "local";
+  const anyScreenHidden = !!self && screens().some((screen) => screen.key.device === self.device && screen.hidden);
+  const hidden = status?.screen.configuredMode === "local" || status?.screen.icon === "disabled" || anyScreenHidden;
   const screenAction = hidden ? actions?.screenShared : actions?.screenLocal;
 
   const pause = self?.pause ?? null;
@@ -130,9 +134,13 @@ export function buildTrayMenu(
     },
     {
       label: hidden ? tr("显示全部屏幕") : tr("隐藏全部屏幕"),
-      disabled: !invokable(screenAction),
+      disabled: !self && !invokable(screenAction),
       onSelect: () => {
-        void invokeCardAction(screenAction).catch(fail);
+        if (self) {
+          void setDeviceScreensHidden(self.device, !hidden).catch(fail);
+        } else {
+          void invokeCardAction(screenAction).catch(fail);
+        }
       },
     },
     {

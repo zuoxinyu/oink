@@ -9,8 +9,8 @@ import {
 import { faultReason, isMobileOs, latencyNumber, latencyTone } from "./present";
 import { DUR, popupAnimProps, trColors, trEase } from "./motion";
 import {
-  cards, deviceAction, fail, fetchMemberRoutes, invokeCardAction, openAddressEditor, refresh, requestId, routesMap,
-  screens, setDevicePause, setDeviceScreensHidden, type Card,
+  cards, deviceAction, fail, fetchMemberRoutes, hideScreen, invokeCardAction, openAddressEditor, refresh, requestId,
+  routesMap, screens, setDevicePause, setDeviceScreensHidden, type Card,
 } from "./state";
 import { palette } from "./theme";
 import { toast } from "./toast";
@@ -80,13 +80,12 @@ function Row(props: {
   checked?: boolean;
   onSelect: () => void;
 }) {
-  const p = palette();
   const hovered = signal(false);
   return (
     <MenuItem
       class="h-9 flex-row items-center gap-2.5 rounded-[12px] px-2.5"
       style={{
-        backgroundColor: hovered() && !props.disabled ? (props.danger ? p.dangerSoft : p.hover) : "transparent",
+        backgroundColor: hovered() && !props.disabled ? (props.danger ? palette().dangerSoft : palette().hover) : "transparent",
         opacity: props.disabled ? 0.5 : 1,
         ...trEase("background-color, opacity", DUR[1], "out"),
       }}
@@ -98,7 +97,7 @@ function Row(props: {
       onSelect={props.onSelect}
     >
       <Image src={props.icon} style={{ width: 17, height: 17 }} />
-      <Text class="text-[14px]" style={{ color: props.disabled ? p.text3 : props.danger ? p.dangerText : p.text }}>{props.label}</Text>
+      <Text class="text-[14px]" style={{ color: props.disabled ? palette().text3 : props.danger ? palette().dangerText : palette().text }}>{props.label}</Text>
     </MenuItem>
   );
 }
@@ -262,340 +261,362 @@ async function applyRoute(device: string, selection: { type: "auto" } | { type: 
 }
 
 export function DeviceMenuItems(props: { card: Card; onLeave: (id: string) => void }) {
-  language();
-  const p = palette();
-  const card = props.card;
-  const status = card.status;
-  const offline = card.section === "offline";
-  const allCards = cards();
-  const exitCard = allCards.find((item) => item.section !== "offline" && (item.status?.speaker.icon === "exit" || item.status?.speaker.configuredMode === "receiver"));
-  const anyHidden = status?.screen.icon === "disabled" || screens().some((screen) => screen.key.device === card.device && screen.hidden);
-
-  if (offline) {
+  const liveCard = computed(() => cards().find((item) => item.device === props.card.device) ?? props.card);
+  const status = computed(() => liveCard().status);
+  const offline = computed(() => liveCard().section === "offline");
+  const exitCard = computed(() =>
+    cards().find((item) => item.section !== "offline" && (item.status?.speaker.icon === "exit" || item.status?.speaker.configuredMode === "receiver")),
+  );
+  const anyHidden = computed(() => {
+    const c = liveCard();
     return (
-      <View>
-        <Row
-          icon={anyHidden ? uiIcon("eye", p.text2, 17) : eyeOffMenuIcon(p.text2, 17)}
-          label={anyHidden ? tr("显示全部屏幕") : tr("隐藏全部屏幕")}
-          onSelect={() => { void setDeviceScreensHidden(card.device, !anyHidden).catch(fail); }}
-        />
-        <Row
-          icon={uiIcon("edit", p.text2, 17)}
-          label={tr("编辑 IP")}
-          onSelect={() => { void openAddressEditor(card); }}
-        />
-        <Sep />
-        <Row
-          icon={leaveMenuIcon(p.dangerText, 17)}
-          label={card.isSelf ? tr("离开设备组") : tr("踢出设备组")}
-          danger
-          onSelect={() => props.onLeave(card.device)}
-        />
-      </View>
+      c.status?.screen.icon === "disabled"
+      || c.status?.screen.configuredMode === "local"
+      || screens().some((screen) => screen.key.device === c.device && screen.hidden)
     );
-  }
-
-  if (!status) return null;
-
-  const mobile = isMobileOs(card.os);
-  const locked = status.cursor?.icon === "locked";
-  const speakerExit = status.speaker.icon === "exit" || status.speaker.configuredMode === "receiver";
-  const speakerForwarding = status.speaker.icon === "forwarding" || status.speaker.icon === "shared";
-  const canDisableMouse = deviceAction(card, "mouse", "disabled")?.kind === "invoke";
-  const canDisableKeyboard = deviceAction(card, "keyboard", "disabled")?.kind === "invoke";
-  const unlockAction = deviceAction(card, "screen", "shared");
-  const canUnlock = locked && unlockAction?.kind === "invoke";
+  });
+  const mobile = computed(() => isMobileOs(liveCard().os));
+  const locked = computed(() => status()?.cursor?.icon === "locked");
+  const speakerExit = computed(() => status()?.speaker.icon === "exit" || status()?.speaker.configuredMode === "receiver");
+  const speakerForwarding = computed(() => status()?.speaker.icon === "forwarding" || status()?.speaker.icon === "shared");
+  const canDisableMouse = computed(() => deviceAction(liveCard(), "mouse", "disabled")?.kind === "invoke");
+  const canDisableKeyboard = computed(() => deviceAction(liveCard(), "keyboard", "disabled")?.kind === "invoke");
+  const unlockAction = computed(() => deviceAction(liveCard(), "screen", "shared"));
+  const canUnlock = computed(() => locked() && unlockAction()?.kind === "invoke");
+  const paused = computed(() => !!liveCard().pause?.paused);
 
   return (
     <View>
-      {mobile ? (
-        <>
-          {speakerExit || speakerForwarding ? (
-            <Row
-              icon={menuGlyph("speaker", p.text2)}
-              label={tr("停止共享音频")}
-              onSelect={() => { void invokeCardAction(deviceAction(card, "speaker", "local")).catch(fail); }}
-            />
-          ) : null}
-          {status.microphone.mode === "source" ? (
-            <Row
-              icon={menuGlyph("microphone", p.text2)}
-              label={tr("停止共享麦克风")}
-              onSelect={() => { void invokeCardAction(deviceAction(card, "microphone", "local")).catch(fail); }}
-            />
-          ) : null}
-          {exitCard && exitCard.device !== card.device && !speakerForwarding && !speakerExit ? (
-            <Row
-              icon={menuGlyph("speaker", p.text2)}
-              label={tr("转发音频到 {0}", exitCard.name)}
-              onSelect={() => { void invokeCardAction(deviceAction(card, "speaker", "forwarding")).catch(fail); }}
-            />
-          ) : null}
-        </>
-      ) : (
-        <>
-          <Row
-            icon={locked ? unlockIcon(p.text2, 17) : uiIcon("lock", p.text2, 17)}
-            label={locked ? tr("解锁指针") : tr("锁定指针")}
-            disabled={locked ? !canUnlock : false}
-            onSelect={() => {
-              if (locked) {
-                void invokeCardAction(unlockAction).catch(fail);
-              } else {
-                void call("lock_focus_to", { device: card.device }).then(() => refresh()).catch(fail);
-              }
-            }}
-          />
-          <Row
-            icon={anyHidden ? uiIcon("eye", p.text2, 17) : eyeOffMenuIcon(p.text2, 17)}
-            label={anyHidden ? tr("显示全部屏幕") : tr("隐藏全部屏幕")}
-            onSelect={() => { void setDeviceScreensHidden(card.device, !anyHidden).catch(fail); }}
-          />
-          <Submenu
-            trigger={<SubTrigger icon={menuGlyph("keyboard", p.text2)} label={tr("输入设备")} />}
-          >
-            <View class="w-[292px]" style={{ paddingVertical: 2 }}>
-              <View class="min-h-[44px] flex-row items-center justify-between gap-4 px-2.5">
-                <View class="flex-row items-center gap-2">
-                  <Image src={menuGlyph("keyboard", p.text2)} style={{ width: 16, height: 16 }} />
-                  <Text class="text-[14px] font-medium" style={{ color: p.text }}>{tr("键盘")}</Text>
-                </View>
-                {status.keyboard.icon === "fault" ? (
-                  <Text class="max-w-[168px] text-right text-[12.5px] font-medium" style={{ color: p.text3 }}>
-                    {faultReason(status.keyboard)}
-                  </Text>
-                ) : (
-                  <ShareSeg>
-                    <Mode
-                      label={tr("禁用")}
-                      active={status.keyboard.icon === "disabled"}
-                      disabled={!canDisableKeyboard && status.keyboard.icon !== "disabled"}
-                      onPress={() => { void invokeCardAction(deviceAction(card, "keyboard", "disabled")).catch(fail); }}
-                    />
-                    <Mode
-                      label={tr("本地")}
-                      active={status.keyboard.icon === "local"}
-                      onPress={() => { void invokeCardAction(deviceAction(card, "keyboard", "local")).catch(fail); }}
-                    />
-                    <Mode
-                      label={tr("共享")}
-                      active={status.keyboard.icon === "shared"}
-                      onPress={() => { void invokeCardAction(deviceAction(card, "keyboard", "shared")).catch(fail); }}
-                    />
-                  </ShareSeg>
-                )}
-              </View>
-              <View class="min-h-[44px] flex-row items-center justify-between gap-4 px-2.5">
-                <View class="flex-row items-center gap-2">
-                  <Image src={menuGlyph("mouse", p.text2)} style={{ width: 16, height: 16 }} />
-                  <Text class="text-[14px] font-medium" style={{ color: p.text }}>{tr("鼠标")}</Text>
-                </View>
-                {status.mouse.icon === "fault" ? (
-                  <Text class="max-w-[168px] text-right text-[12.5px] font-medium" style={{ color: p.text3 }}>
-                    {faultReason(status.mouse)}
-                  </Text>
-                ) : (
-                  <ShareSeg>
-                    <Mode
-                      label={tr("禁用")}
-                      active={status.mouse.icon === "disabled"}
-                      disabled={!canDisableMouse && status.mouse.icon !== "disabled"}
-                      onPress={() => { void invokeCardAction(deviceAction(card, "mouse", "disabled")).catch(fail); }}
-                    />
-                    <Mode
-                      label={tr("本地")}
-                      active={status.mouse.icon === "local"}
-                      onPress={() => { void invokeCardAction(deviceAction(card, "mouse", "local")).catch(fail); }}
-                    />
-                    <Mode
-                      label={tr("共享")}
-                      active={status.mouse.icon === "shared"}
-                      onPress={() => { void invokeCardAction(deviceAction(card, "mouse", "shared")).catch(fail); }}
-                    />
-                  </ShareSeg>
-                )}
-              </View>
-              <View class="min-h-[44px] flex-row items-center justify-between gap-4 px-2.5">
-                <View class="flex-row items-center gap-2">
-                  <Image src={menuGlyph("microphone", status.microphone.mode === "source" ? p.accent : p.text2)} style={{ width: 16, height: 16 }} />
-                  <Text class="text-[14px] font-medium" style={{ color: status.microphone.mode === "source" ? p.accent : p.text }}>
-                    {tr("麦克风")}
-                  </Text>
-                </View>
-                <ShareSeg>
-                  <Mode
-                    label={tr("本地")}
-                    active={status.microphone.mode !== "source" && status.microphone.mode !== "receiver"}
-                    onPress={() => { void invokeCardAction(deviceAction(card, "microphone", "local")).catch(fail); }}
-                  />
-                  <Mode
-                    label={tr("接收")}
-                    active={status.microphone.mode === "receiver"}
-                    disabled={!status.microphone.virtualReady}
-                    onPress={() => { void invokeCardAction(deviceAction(card, "microphone_receive", "receive")).catch(fail); }}
-                  />
-                  <Mode
-                    label={tr("发送")}
-                    active={status.microphone.mode === "source"}
-                    disabled={!status.microphone.permissionGranted}
-                    onPress={() => { void invokeCardAction(deviceAction(card, "microphone", "shared")).catch(fail); }}
-                  />
-                </ShareSeg>
-              </View>
-              {status.microphone.mode === "source" ? (
-                <View class="px-2.5">
-                  <VolumeRow card={card} microphone compact />
-                </View>
-              ) : null}
-            </View>
-          </Submenu>
-          <Submenu
-            trigger={<SubTrigger icon={menuGlyph("game", p.text2)} label={tr("游戏模式")} />}
-          >
-            <RadioRow
-              label={tr("自动")}
-              checked={status.game.preference === "auto" || !status.game.preference}
-              onSelect={() => { void invokeCardAction(deviceAction(card, "game", "auto")).catch(fail); }}
-            />
-            <RadioRow
-              label={tr("开启")}
-              checked={status.game.preference === "on"}
-              onSelect={() => { void invokeCardAction(deviceAction(card, "game", "on")).catch(fail); }}
-            />
-            <RadioRow
-              label={tr("state|关闭")}
-              checked={status.game.preference === "off"}
-              onSelect={() => { void invokeCardAction(deviceAction(card, "game", "off")).catch(fail); }}
-            />
-          </Submenu>
-          <Row
-            icon={menuGlyph("speaker", p.text2)}
-            label={speakerExit ? tr("关闭音频出口") : tr("设为音频出口")}
-            onSelect={() => { void invokeCardAction(deviceAction(card, "speaker", speakerExit ? "local" : "exit")).catch(fail); }}
-          />
-          {!speakerExit && exitCard && exitCard.device !== card.device ? (
-            <Row
-              icon={speakerForwarding ? menuCheckIcon(p.accent) : menuGlyph("speaker", p.text2)}
-              label={tr("转发音频到 {0}", exitCard.name)}
-              onSelect={() => { void invokeCardAction(deviceAction(card, "speaker", speakerForwarding ? "local" : "forwarding")).catch(fail); }}
-            />
-          ) : speakerForwarding ? (
-            <Row
-              icon={menuGlyph("speaker", p.text2)}
-              label={tr("停止共享")}
-              onSelect={() => { void invokeCardAction(deviceAction(card, "speaker", "local")).catch(fail); }}
-            />
-          ) : null}
-        </>
-      )}
+      {(() => {
+        language();
+        const p = palette();
+        const card = liveCard();
+        const st = status();
+        const hiddenNow = anyHidden();
 
-      {!card.isSelf ? (
-        <>
-          <Sep />
-          <Submenu
-            trigger={
-              <SubTrigger
-                icon={uiIcon("link", p.text2, 17)}
-                label={tr("选择线路")}
-                onSelect={() => { void fetchMemberRoutes(card.device); }}
+        if (offline()) {
+          return (
+            <View>
+              <Row
+                icon={hiddenNow ? uiIcon("eye", p.text2, 17) : eyeOffMenuIcon(p.text2, 17)}
+                label={hiddenNow ? tr("显示全部屏幕") : tr("隐藏全部屏幕")}
+                onSelect={() => { void setDeviceScreensHidden(card.device, !anyHidden()).catch(fail); }}
               />
-            }
-          >
-            {(() => {
-              const liveRoute = routesMap()[card.device];
-              const auto = !liveRoute || liveRoute.selection?.type === "auto";
-              const inUse = (liveRoute?.rows ?? []).find((row: any) => row.current);
-              const passiveLocked = !!liveRoute?.passive && !liveRoute?.can_replace;
-              const autoMeta = auto && liveRoute?.current_rtt_ms != null
-                ? routeMeta({ state: "reachable", rtt_ms: liveRoute.current_rtt_ms })
-                : null;
-              const autoHint = auto
-                ? liveRoute?.relayed
-                  ? tr("经由中转连接")
-                  : liveRoute?.passive && liveRoute?.peer_ip
-                    ? tr("{0}（{1}） 连入", card.name, liveRoute.peer_ip)
-                    : inUse?.ip ?? null
-                : null;
-              const ordered = orderRouteRows(liveRoute?.rows ?? []);
-              return (
-                <View class="min-w-[230px]">
+              <Row
+                icon={uiIcon("edit", p.text2, 17)}
+                label={tr("编辑 IP")}
+                onSelect={() => { void openAddressEditor(liveCard()); }}
+              />
+              <Sep />
+              <Row
+                icon={leaveMenuIcon(p.dangerText, 17)}
+                label={card.isSelf ? tr("离开设备组") : tr("踢出设备组")}
+                danger
+                onSelect={() => props.onLeave(card.device)}
+              />
+            </View>
+          );
+        }
+
+        if (!st) return null;
+        const exit = exitCard();
+        const isLocked = locked();
+        const isSpeakerExit = speakerExit();
+        const isSpeakerForwarding = speakerForwarding();
+        const isPaused = paused();
+
+        return (
+          <View>
+            {mobile() ? (
+              <>
+                {isSpeakerExit || isSpeakerForwarding ? (
+                  <Row
+                    icon={menuGlyph("speaker", p.text2)}
+                    label={tr("停止共享音频")}
+                    onSelect={() => { void invokeCardAction(deviceAction(liveCard(), "speaker", "local")).catch(fail); }}
+                  />
+                ) : null}
+                {st.microphone.mode === "source" ? (
+                  <Row
+                    icon={menuGlyph("microphone", p.text2)}
+                    label={tr("停止共享麦克风")}
+                    onSelect={() => { void invokeCardAction(deviceAction(liveCard(), "microphone", "local")).catch(fail); }}
+                  />
+                ) : null}
+                {exit && exit.device !== card.device && !isSpeakerForwarding && !isSpeakerExit ? (
+                  <Row
+                    icon={menuGlyph("speaker", p.text2)}
+                    label={tr("转发音频到 {0}", exit.name)}
+                    onSelect={() => { void invokeCardAction(deviceAction(liveCard(), "speaker", "forwarding")).catch(fail); }}
+                  />
+                ) : null}
+              </>
+            ) : (
+              <>
+                <Row
+                  icon={isLocked ? unlockIcon(p.text2, 17) : uiIcon("lock", p.text2, 17)}
+                  label={isLocked ? tr("解锁指针") : tr("锁定指针")}
+                  disabled={isLocked ? !canUnlock() : false}
+                  onSelect={() => {
+                    if (locked()) {
+                      void invokeCardAction(unlockAction()).catch(fail);
+                    } else {
+                      void call("lock_focus_to", { device: card.device }).then(() => refresh()).catch(fail);
+                    }
+                  }}
+                />
+                <Row
+                  icon={hiddenNow ? uiIcon("eye", p.text2, 17) : eyeOffMenuIcon(p.text2, 17)}
+                  label={hiddenNow ? tr("显示全部屏幕") : tr("隐藏全部屏幕")}
+                  onSelect={() => { void setDeviceScreensHidden(card.device, !anyHidden()).catch(fail); }}
+                />
+                <Submenu
+                  trigger={<SubTrigger icon={menuGlyph("keyboard", p.text2)} label={tr("输入设备")} />}
+                >
+                  <View class="w-[292px]" style={{ paddingVertical: 2 }}>
+                    <View class="min-h-[44px] flex-row items-center justify-between gap-4 px-2.5">
+                      <View class="flex-row items-center gap-2">
+                        <Image src={menuGlyph("keyboard", p.text2)} style={{ width: 16, height: 16 }} />
+                        <Text class="text-[14px] font-medium" style={{ color: p.text }}>{tr("键盘")}</Text>
+                      </View>
+                      {st.keyboard.icon === "fault" ? (
+                        <Text class="max-w-[168px] text-right text-[12.5px] font-medium" style={{ color: p.text3 }}>
+                          {faultReason(st.keyboard)}
+                        </Text>
+                      ) : (
+                        <ShareSeg>
+                          <Mode
+                            label={tr("禁用")}
+                            active={st.keyboard.icon === "disabled"}
+                            disabled={!canDisableKeyboard() && st.keyboard.icon !== "disabled"}
+                            onPress={() => { void invokeCardAction(deviceAction(liveCard(), "keyboard", "disabled")).catch(fail); }}
+                          />
+                          <Mode
+                            label={tr("本地")}
+                            active={st.keyboard.icon === "local"}
+                            onPress={() => { void invokeCardAction(deviceAction(liveCard(), "keyboard", "local")).catch(fail); }}
+                          />
+                          <Mode
+                            label={tr("共享")}
+                            active={st.keyboard.icon === "shared"}
+                            onPress={() => { void invokeCardAction(deviceAction(liveCard(), "keyboard", "shared")).catch(fail); }}
+                          />
+                        </ShareSeg>
+                      )}
+                    </View>
+                    <View class="min-h-[44px] flex-row items-center justify-between gap-4 px-2.5">
+                      <View class="flex-row items-center gap-2">
+                        <Image src={menuGlyph("mouse", p.text2)} style={{ width: 16, height: 16 }} />
+                        <Text class="text-[14px] font-medium" style={{ color: p.text }}>{tr("鼠标")}</Text>
+                      </View>
+                      {st.mouse.icon === "fault" ? (
+                        <Text class="max-w-[168px] text-right text-[12.5px] font-medium" style={{ color: p.text3 }}>
+                          {faultReason(st.mouse)}
+                        </Text>
+                      ) : (
+                        <ShareSeg>
+                          <Mode
+                            label={tr("禁用")}
+                            active={st.mouse.icon === "disabled"}
+                            disabled={!canDisableMouse() && st.mouse.icon !== "disabled"}
+                            onPress={() => { void invokeCardAction(deviceAction(liveCard(), "mouse", "disabled")).catch(fail); }}
+                          />
+                          <Mode
+                            label={tr("本地")}
+                            active={st.mouse.icon === "local"}
+                            onPress={() => { void invokeCardAction(deviceAction(liveCard(), "mouse", "local")).catch(fail); }}
+                          />
+                          <Mode
+                            label={tr("共享")}
+                            active={st.mouse.icon === "shared"}
+                            onPress={() => { void invokeCardAction(deviceAction(liveCard(), "mouse", "shared")).catch(fail); }}
+                          />
+                        </ShareSeg>
+                      )}
+                    </View>
+                    <View class="min-h-[44px] flex-row items-center justify-between gap-4 px-2.5">
+                      <View class="flex-row items-center gap-2">
+                        <Image src={menuGlyph("microphone", st.microphone.mode === "source" ? p.accent : p.text2)} style={{ width: 16, height: 16 }} />
+                        <Text class="text-[14px] font-medium" style={{ color: st.microphone.mode === "source" ? p.accent : p.text }}>
+                          {tr("麦克风")}
+                        </Text>
+                      </View>
+                      <ShareSeg>
+                        <Mode
+                          label={tr("本地")}
+                          active={st.microphone.mode !== "source" && st.microphone.mode !== "receiver"}
+                          onPress={() => { void invokeCardAction(deviceAction(liveCard(), "microphone", "local")).catch(fail); }}
+                        />
+                        <Mode
+                          label={tr("接收")}
+                          active={st.microphone.mode === "receiver"}
+                          disabled={!st.microphone.virtualReady}
+                          onPress={() => { void invokeCardAction(deviceAction(liveCard(), "microphone_receive", "receive")).catch(fail); }}
+                        />
+                        <Mode
+                          label={tr("发送")}
+                          active={st.microphone.mode === "source"}
+                          disabled={!st.microphone.permissionGranted}
+                          onPress={() => { void invokeCardAction(deviceAction(liveCard(), "microphone", "shared")).catch(fail); }}
+                        />
+                      </ShareSeg>
+                    </View>
+                    {st.microphone.mode === "source" ? (
+                      <View class="px-2.5">
+                        <VolumeRow card={card} microphone compact />
+                      </View>
+                    ) : null}
+                  </View>
+                </Submenu>
+                <Submenu
+                  trigger={<SubTrigger icon={menuGlyph("game", p.text2)} label={tr("游戏模式")} />}
+                >
                   <RadioRow
                     label={tr("自动")}
-                    hint={autoHint}
-                    meta={autoMeta?.text}
-                    metaColor={autoMeta?.color}
-                    checked={auto}
-                    onSelect={() => { void applyRoute(card.device, { type: "auto" }); }}
+                    checked={st.game.preference === "auto" || !st.game.preference}
+                    onSelect={() => { void invokeCardAction(deviceAction(liveCard(), "game", "auto")).catch(fail); }}
                   />
-                  {liveRoute?.relayed ? (
-                    <RadioRow
-                      label={tr("中转")}
-                      hint={liveRoute.relay_label ?? tr("当前使用中转线路")}
-                      checked={false}
-                      disabled
-                      onSelect={() => undefined}
+                  <RadioRow
+                    label={tr("开启")}
+                    checked={st.game.preference === "on"}
+                    onSelect={() => { void invokeCardAction(deviceAction(liveCard(), "game", "on")).catch(fail); }}
+                  />
+                  <RadioRow
+                    label={tr("state|关闭")}
+                    checked={st.game.preference === "off"}
+                    onSelect={() => { void invokeCardAction(deviceAction(liveCard(), "game", "off")).catch(fail); }}
+                  />
+                </Submenu>
+                <Row
+                  icon={menuGlyph("speaker", p.text2)}
+                  label={isSpeakerExit ? tr("关闭音频出口") : tr("设为音频出口")}
+                  onSelect={() => { void invokeCardAction(deviceAction(liveCard(), "speaker", speakerExit() ? "local" : "exit")).catch(fail); }}
+                />
+                {!isSpeakerExit && exit && exit.device !== card.device ? (
+                  <Row
+                    icon={isSpeakerForwarding ? menuCheckIcon(p.accent) : menuGlyph("speaker", p.text2)}
+                    label={tr("转发音频到 {0}", exit.name)}
+                    onSelect={() => { void invokeCardAction(deviceAction(liveCard(), "speaker", speakerForwarding() ? "local" : "forwarding")).catch(fail); }}
+                  />
+                ) : isSpeakerForwarding ? (
+                  <Row
+                    icon={menuGlyph("speaker", p.text2)}
+                    label={tr("停止共享")}
+                    onSelect={() => { void invokeCardAction(deviceAction(liveCard(), "speaker", "local")).catch(fail); }}
+                  />
+                ) : null}
+              </>
+            )}
+
+            {!card.isSelf ? (
+              <>
+                <Sep />
+                <Submenu
+                  trigger={
+                    <SubTrigger
+                      icon={uiIcon("link", p.text2, 17)}
+                      label={tr("选择线路")}
+                      onSelect={() => { void fetchMemberRoutes(card.device); }}
                     />
-                  ) : null}
-                  {liveRoute?.remembered_ip && !ordered.some((row: any) => row.ip === liveRoute.remembered_ip) ? (
-                    <RadioRow
-                      label={liveRoute.remembered_ip}
-                      mono
-                      hint={tr("上次使用的地址")}
-                      checked={liveRoute?.selection?.type === "address" && liveRoute.selection.ip === liveRoute.remembered_ip}
-                      disabled={passiveLocked}
-                      onSelect={() => { void applyRoute(card.device, { type: "address", ip: liveRoute.remembered_ip }); }}
-                    />
-                  ) : null}
-                  {ordered.map((row: any) => {
-                    const meta = routeMeta(row);
-                    const disabled = row.state === "unreachable" || passiveLocked;
+                  }
+                >
+                  {(() => {
+                    const liveRoute = routesMap()[card.device];
+                    const auto = !liveRoute || liveRoute.selection?.type === "auto";
+                    const inUse = (liveRoute?.rows ?? []).find((row: any) => row.current);
+                    const passiveLocked = !!liveRoute?.passive && !liveRoute?.can_replace;
+                    const autoMeta = auto && liveRoute?.current_rtt_ms != null
+                      ? routeMeta({ state: "reachable", rtt_ms: liveRoute.current_rtt_ms })
+                      : null;
+                    const autoHint = auto
+                      ? liveRoute?.relayed
+                        ? tr("经由中转连接")
+                        : liveRoute?.passive && liveRoute?.peer_ip
+                          ? tr("{0}（{1}） 连入", card.name, liveRoute.peer_ip)
+                          : inUse?.ip ?? null
+                      : null;
+                    const ordered = orderRouteRows(liveRoute?.rows ?? []);
                     return (
-                      <RadioRow
-                        label={row.ip}
-                        mono
-                        hint={passiveLocked ? tr("对方连入时无法切换线路") : null}
-                        meta={meta.text}
-                        metaColor={meta.color}
-                        checked={liveRoute?.selection?.type === "address" && liveRoute.selection.ip === row.ip}
-                        disabled={disabled}
-                        onSelect={() => { void applyRoute(card.device, { type: "address", ip: row.ip }); }}
-                      />
+                      <View class="min-w-[230px]">
+                        <RadioRow
+                          label={tr("自动")}
+                          hint={autoHint}
+                          meta={autoMeta?.text}
+                          metaColor={autoMeta?.color}
+                          checked={auto}
+                          onSelect={() => { void applyRoute(card.device, { type: "auto" }); }}
+                        />
+                        {liveRoute?.relayed ? (
+                          <RadioRow
+                            label={tr("中转")}
+                            hint={liveRoute.relay_label ?? tr("当前使用中转线路")}
+                            checked={false}
+                            disabled
+                            onSelect={() => undefined}
+                          />
+                        ) : null}
+                        {liveRoute?.remembered_ip && !ordered.some((row: any) => row.ip === liveRoute.remembered_ip) ? (
+                          <RadioRow
+                            label={liveRoute.remembered_ip}
+                            mono
+                            hint={tr("上次使用的地址")}
+                            checked={liveRoute?.selection?.type === "address" && liveRoute.selection.ip === liveRoute.remembered_ip}
+                            disabled={passiveLocked}
+                            onSelect={() => { void applyRoute(card.device, { type: "address", ip: liveRoute.remembered_ip }); }}
+                          />
+                        ) : null}
+                        {ordered.map((row: any) => {
+                          const meta = routeMeta(row);
+                          const disabled = row.state === "unreachable" || passiveLocked;
+                          return (
+                            <RadioRow
+                              label={row.ip}
+                              mono
+                              hint={passiveLocked ? tr("对方连入时无法切换线路") : null}
+                              meta={meta.text}
+                              metaColor={meta.color}
+                              checked={liveRoute?.selection?.type === "address" && liveRoute.selection.ip === row.ip}
+                              disabled={disabled}
+                              onSelect={() => { void applyRoute(card.device, { type: "address", ip: row.ip }); }}
+                            />
+                          );
+                        })}
+                      </View>
                     );
-                  })}
-                </View>
-              );
-            })()}
-          </Submenu>
-          <Row
-            icon={uiIcon("edit", p.text2, 17)}
-            label={tr("编辑 IP")}
-            onSelect={() => { void openAddressEditor(card); }}
-          />
-        </>
-      ) : null}
-      <Sep />
-      <Row
-        icon={card.pause?.paused ? uiIcon("play", p.text2, 17) : pauseMenuIcon(p.text2, 17)}
-        label={card.pause?.paused ? tr("恢复共享") : tr("暂停共享")}
-        onSelect={() => { void setDevicePause(card, !card.pause?.paused).catch(fail); }}
-      />
-      <Row
-        icon={leaveMenuIcon(p.dangerText, 17)}
-        label={card.isSelf ? tr("离开设备组") : tr("踢出设备组")}
-        danger
-        onSelect={() => props.onLeave(card.device)}
-      />
+                  })()}
+                </Submenu>
+                <Row
+                  icon={uiIcon("edit", p.text2, 17)}
+                  label={tr("编辑 IP")}
+                  onSelect={() => { void openAddressEditor(liveCard()); }}
+                />
+              </>
+            ) : null}
+            <Sep />
+            <Row
+              icon={isPaused ? uiIcon("play", p.text2, 17) : pauseMenuIcon(p.text2, 17)}
+              label={isPaused ? tr("恢复共享") : tr("暂停共享")}
+              onSelect={() => { void setDevicePause(liveCard(), !paused()).catch(fail); }}
+            />
+            <Row
+              icon={leaveMenuIcon(p.dangerText, 17)}
+              label={card.isSelf ? tr("离开设备组") : tr("踢出设备组")}
+              danger
+              onSelect={() => props.onLeave(card.device)}
+            />
+          </View>
+        );
+      })()}
     </View>
   );
 }
 
 export function ScreenMenuItems(props: { screen: { key: { device: string; display: string } } }) {
-  const p = palette();
   return (
     <Row
-      icon={eyeOffMenuIcon(p.text2, 17)}
+      icon={eyeOffMenuIcon(palette().text2, 17)}
       label={tr("隐藏此屏幕")}
-      onSelect={() => { void call("set_screen_hidden", { screen: props.screen.key, hidden: true }).then(() => refresh()).catch(fail); }}
+      onSelect={() => { void hideScreen(props.screen.key).catch(fail); }}
     />
   );
 }

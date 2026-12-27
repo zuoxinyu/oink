@@ -892,17 +892,68 @@ export async function saveMemberAddress(device: string, ip: string, port: number
   }
 }
 
-export async function setDeviceScreensHidden(device: string, hidden: boolean) {
+function assertArrangementCommit(reply: any) {
+  if (reply && typeof reply === "object" && reply.status === "failed") {
+    const detail = reply.error?.message || reply.error?.reason || reply.reason || tr("更新屏幕显示状态失败");
+    throw new Error(String(detail));
+  }
+}
+
+export async function hideScreen(screen: { device: string; display: string }) {
   const state = await call<any>("layout_profiles");
-  if (!state?.snapshot || !state?.token) return;
-  const patch = { device, shared: !hidden };
-  await call("commit_arrangement", {
+  if (!state?.snapshot || !state?.token) {
+    await call("set_screen_hidden", { screen, hidden: true });
+    await refresh();
+    return;
+  }
+  const reply = await call<any>("commit_arrangement", {
     request_id: requestId(),
     expected_token: state.token,
     placements: state.snapshot.placements ?? [],
     native_plan_tokens: [],
-    disabled: [],
-    screen_shared: [patch],
+    disabled: [{ screen, disabled: true }],
   });
+  assertArrangementCommit(reply);
+  await refresh();
+}
+
+export async function setDeviceScreensHidden(device: string, hidden: boolean) {
+  const state = await call<any>("layout_profiles");
+  if (!state?.snapshot || !state?.token) return;
+  if (hidden) {
+    const reply = await call<any>("commit_arrangement", {
+      request_id: requestId(),
+      expected_token: state.token,
+      placements: state.snapshot.placements ?? [],
+      native_plan_tokens: [],
+      disabled: [],
+      screen_shared: [{ device, shared: false }],
+    });
+    assertArrangementCommit(reply);
+    await refresh();
+    return;
+  }
+  const snapshotDisabled: Array<{ screen: { device: string; display: string }; disabled: boolean }> =
+    Array.isArray(state.snapshot.disabled) ? state.snapshot.disabled : [];
+  const disabledPatches = snapshotDisabled
+    .filter((entry) => entry.screen?.device === device && entry.disabled)
+    .map((entry) => ({ screen: entry.screen, disabled: false }));
+  const screenSharedList: Array<{ device: string; shared: boolean }> =
+    Array.isArray(state.snapshot.screen_shared) ? state.snapshot.screen_shared : [];
+  const sharedEntry = screenSharedList.find((entry) => entry.device === device);
+  const card = cards().find((item) => item.device === device);
+  const sharedOff =
+    sharedEntry?.shared === false
+    || (sharedEntry === undefined && (card?.status?.screen.icon === "disabled" || card?.status?.screen.configuredMode === "local"));
+  if (!disabledPatches.length && !sharedOff) return;
+  const reply = await call<any>("commit_arrangement", {
+    request_id: requestId(),
+    expected_token: state.token,
+    placements: state.snapshot.placements ?? [],
+    native_plan_tokens: [],
+    disabled: disabledPatches,
+    ...(sharedOff ? { screen_shared: [{ device, shared: true }] } : {}),
+  });
+  assertArrangementCommit(reply);
   await refresh();
 }
