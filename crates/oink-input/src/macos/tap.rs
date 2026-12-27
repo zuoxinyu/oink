@@ -44,7 +44,9 @@ use oink_foundation::input::{
 };
 
 use super::capslock::LocalGuard;
-use super::inject::{MAGIC, button_from_number, button_number, current_location, device_bits, modifier_flags};
+use super::inject::{
+    MAGIC, MAGIC_SYSTEM_HOTKEY, button_from_number, button_number, current_location, device_bits, modifier_flags,
+};
 use super::{cursor, device, keymap, sysevent, system};
 use crate::warp_delta::{WarpDeltaFix, clear_of_active_edge_zones, nudge_point, warp_moves_cursor};
 use crate::{EventHandler, InputError};
@@ -1822,7 +1824,25 @@ fn owner_modifier_flags(
 
 fn marked_own_event(ev: &CGEvent) -> bool {
     let tag = CGEvent::integer_value_field(Some(ev), CGEventField::EventSourceUserData);
-    tag == MAGIC || cursor::owner::event_generation(tag).is_some()
+    tag == MAGIC || tag == MAGIC_SYSTEM_HOTKEY || cursor::owner::event_generation(tag).is_some()
+}
+
+fn should_suppress_three_finger_drag_down(
+    source: SourceKind,
+    remote: bool,
+    three_finger_drag: bool,
+    recent_three_finger: bool,
+    remote_accepts_contacts: bool,
+    left_already_held: bool,
+) -> bool {
+    // Accessibility Three-Finger Drag may report the trackpad sender ID
+    // (`Touchpad`) or no sender ID (`Unknown`), never a physical `Mouse`.
+    source != SourceKind::Mouse
+        && remote
+        && three_finger_drag
+        && recent_three_finger
+        && remote_accepts_contacts
+        && !left_already_held
 }
 
 fn pointer_swallow(remote: bool, disabled: bool, pointer: bool, physical: bool) -> bool {
@@ -1927,10 +1947,11 @@ unsafe extern "C-unwind" fn callback(
         ty,
         CGEventType::KeyDown | CGEventType::KeyUp | CGEventType::FlagsChanged
     ) {
-        super::keyboard_diagnostics::captured(user_data == MAGIC, s.remote.load(Ordering::Acquire));
+        let own = user_data == MAGIC || user_data == MAGIC_SYSTEM_HOTKEY;
+        super::keyboard_diagnostics::captured(own, s.remote.load(Ordering::Acquire));
         if ty == CGEventType::FlagsChanged {
             tracing::info!(
-                own = user_data == MAGIC,
+                own,
                 physical = CGEvent::integer_value_field(Some(ev), CGEventField::EventSourceUnixProcessID) == 0,
                 remote = s.remote.load(Ordering::Acquire),
                 modifiers = super::keyboard_diagnostics::modifiers(CGEvent::flags(Some(ev)).0),
@@ -2053,17 +2074,20 @@ unsafe extern "C-unwind" fn callback(
         let source = pointer_source(ev);
         let suppress = match ty {
             CGEventType::LeftMouseDown => {
-                if source == SourceKind::Touchpad
-                    && s.remote.load(Ordering::Acquire)
-                    && super::contacts::three_finger_drag_enabled()
-                    && super::contacts::active_touch_count() >= 3
-                    && crate::capture_loop::remote_accepts_touchpad_contacts()
-                    && !BUTTONS.with(|b| b.borrow().contains(&MouseButton::Left))
-                {
+                if should_suppress_three_finger_drag_down(
+                    source,
+                    s.remote.load(Ordering::Acquire),
+                    super::contacts::three_finger_drag_enabled(),
+                    super::contacts::recent_three_finger_touch(entry),
+                    crate::capture_loop::remote_accepts_touchpad_contacts(),
+                    BUTTONS.with(|b| b.borrow().contains(&MouseButton::Left)),
+                ) {
                     THREE_FINGER_DRAG_SUPPRESSED.with(|c| c.set(true));
                     true
                 } else {
-                    THREE_FINGER_DRAG_SUPPRESSED.with(|c| c.set(false));
+                    if source != SourceKind::Mouse {
+                        THREE_FINGER_DRAG_SUPPRESSED.with(|c| c.set(false));
+                    }
                     false
                 }
             }
@@ -2507,7 +2531,12 @@ fn transformed_injected_flags(ev: &CGEvent, mapping: &[(KeyCode, KeyCode)], inje
     // explicit neutral UP: AppKit would reject the catcher's Copy again. The
     // event remains marked and acknowledged normally; no key ledger is changed.
     let source_up = CGEvent::r#type(Some(ev)) == CGEventType::LeftMouseUp && flags.is_empty();
-    if source_up || super::sysevent::read_aux_key(ev).is_some_and(|key| matches!(key.key, 0 | 1 | 7)) {
+    let system_hotkey =
+        CGEvent::integer_value_field(Some(ev), CGEventField::EventSourceUserData) == MAGIC_SYSTEM_HOTKEY;
+    if source_up
+        || system_hotkey
+        || super::sysevent::read_aux_key(ev).is_some_and(|key| matches!(key.key, 0 | 1 | 7))
+    {
         flags
     } else {
         transformed_modifier_flags(flags, mapping, injected)
@@ -4204,6 +4233,91 @@ mod local_source_modes_tests {
         assert!(!native_swallow(false, true, true, false, true)); // NX preserves native path, guard restores state
         assert!(native_swallow(true, false, true, false, false)); // disabled remains independent
         assert!(native_swallow(false, true, false, false, false)); // hotkey/held-tail interception still works
+    }
+
+    #[test]
+    fn three_finger_drag_suppression_covers_touchpad_and_unknown_never_mouse() {
+        assert!(should_suppress_three_finger_drag_down(
+            SourceKind::Touchpad,
+            true,
+            true,
+            true,
+            true,
+            false
+        ));
+        // Synthetic Accessibility Three-Finger Drag events without IOHIDEvent sender_id.
+        assert!(should_suppress_three_finger_drag_down(
+            SourceKind::Unknown,
+            true,
+            true,
+            true,
+            true,
+            false
+        ));
+        // Physical mice are never suppressed even while 3 fingers rest on the trackpad.
+        assert!(!should_suppress_three_finger_drag_down(
+            SourceKind::Mouse,
+            true,
+            true,
+            true,
+            true,
+            false
+        ));
+        // Local mode, disabled setting, <3 fingers, non-Windows target, or already-held drag stay untouched.
+        assert!(!should_suppress_three_finger_drag_down(
+            SourceKind::Touchpad,
+            false,
+            true,
+            true,
+            true,
+            false
+        ));
+        assert!(!should_suppress_three_finger_drag_down(
+            SourceKind::Touchpad,
+            true,
+            false,
+            true,
+            true,
+            false
+        ));
+        assert!(!should_suppress_three_finger_drag_down(
+            SourceKind::Touchpad,
+            true,
+            true,
+            false,
+            true,
+            false
+        ));
+        assert!(!should_suppress_three_finger_drag_down(
+            SourceKind::Touchpad,
+            true,
+            true,
+            true,
+            false,
+            false
+        ));
+        assert!(!should_suppress_three_finger_drag_down(
+            SourceKind::Touchpad,
+            true,
+            true,
+            true,
+            true,
+            true
+        ));
+    }
+
+    #[test]
+    fn system_hotkey_tag_bypasses_modifier_remapping() {
+        let ev = CGEvent::new_keyboard_event(None, 124, true).unwrap();
+        let ctrl_fn = CGEventFlags(
+            CGEventFlags::MaskControl.0 | CGEventFlags::MaskSecondaryFn.0 | device_bits::LCTL,
+        );
+        CGEvent::set_flags(Some(&ev), ctrl_fn);
+        CGEvent::set_integer_value_field(Some(&ev), CGEventField::EventSourceUserData, MAGIC_SYSTEM_HOTKEY);
+        assert!(marked_own_event(&ev));
+        // Even with LeftControl -> LeftGui remapping active, system hotkey keeps Control intact.
+        let mapping = [(KeyCode::LEFT_CTRL, KeyCode::LEFT_GUI)];
+        assert_eq!(transformed_injected_flags(&ev, &mapping, &[]), ctrl_fn);
     }
 }
 

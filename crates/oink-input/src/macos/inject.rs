@@ -51,6 +51,9 @@ use crate::InputError;
 
 /// 写在自己注入的事件的 `kCGEventSourceUserData` 字段里（"OINK" 的 ASCII）。
 pub(crate) const MAGIC: i64 = 0x4F49_4E4B;
+/// 写在系统级手势符号热键（如 macOS 27+ 切换 Space）上的 `kCGEventSourceUserData`：
+/// 截获回调跳过它且不对其执行用户修饰键重映射，以免 Ctrl↔Cmd 等映射破坏系统热键。
+pub(crate) const MAGIC_SYSTEM_HOTKEY: i64 = 0x4F49_4E4C;
 
 fn capture_keyboard_serial() -> u32 {
     CGEventSource::counter_for_event_type(CGEventSourceStateID::CombinedSessionState, CGEventType::KeyDown)

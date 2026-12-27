@@ -12,7 +12,7 @@ use oink_foundation::contacts::{Sample, Surface};
 use std::{
     ffi::{CStr, c_char, c_void},
     hash::BuildHasher,
-    sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU32, AtomicUsize, Ordering},
+    sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering},
     time::{Duration, Instant},
 };
 
@@ -128,11 +128,27 @@ static CURRENT: AtomicPtr<Shared> = AtomicPtr::new(std::ptr::null_mut());
 static NEXT_DEVICE: AtomicU32 = AtomicU32::new(1);
 static CALLBACKS: AtomicUsize = AtomicUsize::new(0);
 static ACTIVE_TOUCH_COUNT: AtomicU8 = AtomicU8::new(0);
+static LAST_THREE_FINGER_US: AtomicU64 = AtomicU64::new(0);
 static THREE_FINGER_DRAG: AtomicBool = AtomicBool::new(false);
+
+/// Grace window covering MultitouchSupport-vs-WindowServer delivery jitter when
+/// macOS Accessibility Three-Finger Drag emits LeftMouseDown right as a 3rd
+/// finger lifts.
+const THREE_FINGER_GRACE_US: u64 = 60_000;
 
 /// Lock-free current touch count across subscribed macOS trackpads.
 pub(super) fn active_touch_count() -> u8 {
     ACTIVE_TOUCH_COUNT.load(Ordering::Acquire)
+}
+
+/// True while 3+ fingers are actively touching a subscribed macOS trackpad or
+/// were touching within the brief Multitouch-to-WindowServer jitter window.
+pub(super) fn recent_three_finger_touch(now_us: u64) -> bool {
+    if active_touch_count() >= 3 {
+        return true;
+    }
+    let last = LAST_THREE_FINGER_US.load(Ordering::Acquire);
+    last != 0 && now_us.saturating_sub(last) <= THREE_FINGER_GRACE_US
 }
 
 /// True when any subscribed macOS trackpad (or the currently active trackpad)
@@ -239,6 +255,9 @@ unsafe extern "C" fn observe(
                     max_count = max_count.max(shared.slot_touches[i].load(Ordering::Acquire));
                 }
                 ACTIVE_TOUCH_COUNT.store(max_count, Ordering::Release);
+                if max_count >= 3 {
+                    LAST_THREE_FINGER_US.store(received_us, Ordering::Release);
+                }
                 if sample.len > 0 {
                     THREE_FINGER_DRAG.store(slot.three_finger_drag, Ordering::Release);
                 }
@@ -293,7 +312,40 @@ unsafe extern "C" {
 unsafe extern "C" {
     fn CFArrayGetCount(array: *const CFType) -> isize;
     fn CFArrayGetValueAtIndex(array: *const CFType, index: isize) -> *const CFType;
+    fn CFPreferencesCopyAppValue(key: *const CFString, application_id: *const CFString) -> *const CFType;
     fn CFRelease(object: *const c_void);
+}
+
+fn cf_type_to_bool(value: &CFType) -> Option<bool> {
+    if let Some(b) = value.downcast_ref::<CFBoolean>() {
+        return Some(b.as_bool());
+    }
+    value
+        .downcast_ref::<CFNumber>()
+        .and_then(|n| n.as_i64())
+        .map(|n| n != 0)
+}
+
+fn read_three_finger_drag_pref() -> Option<bool> {
+    let key = CFString::from_str("TrackpadThreeFingerDrag");
+    for domain in [
+        "com.apple.AppleMultitouchTrackpad",
+        "com.apple.driver.AppleBluetoothMultitouch.trackpad",
+    ] {
+        let app = CFString::from_str(domain);
+        // SAFETY: CoreFoundation Copy-rule preference lookup.
+        let raw = unsafe { CFPreferencesCopyAppValue(&*key, &*app) };
+        if let Some(ptr) = std::ptr::NonNull::new(raw.cast_mut()) {
+            // SAFETY: Create/Copy-rule owned reference.
+            let val = unsafe { CFRetained::from_raw(ptr) };
+            if let Some(flag) = cf_type_to_bool(&val) {
+                if flag {
+                    return Some(true);
+                }
+            }
+        }
+    }
+    None
 }
 
 unsafe fn read_service_property(service: u32, key: &str) -> Option<CFRetained<CFType>> {
@@ -330,13 +382,7 @@ unsafe fn read_service_string(service: u32, key: &str) -> Option<String> {
 
 unsafe fn read_service_bool(service: u32, key: &str) -> Option<bool> {
     let value = unsafe { read_service_property(service, key)? };
-    if let Some(b) = value.downcast_ref::<CFBoolean>() {
-        return Some(b.as_bool());
-    }
-    value
-        .downcast_ref::<CFNumber>()
-        .and_then(|n| n.as_i64())
-        .map(|n| n != 0)
+    cf_type_to_bool(&value)
 }
 
 /// Distinguish external Apple Magic Trackpads from touch mice (e.g. Magic Mouse)
@@ -486,7 +532,9 @@ impl Capture {
                 if trackpad_count >= MAX_TRACKPADS {
                     continue;
                 }
-                let three_finger_drag = read_service_bool(service, "TrackpadThreeFingerDrag").unwrap_or(false);
+                let three_finger_drag = read_service_bool(service, "TrackpadThreeFingerDrag")
+                    .or_else(read_three_finger_drag_pref)
+                    .unwrap_or(false);
                 let device_id = NEXT_DEVICE.fetch_add(1, Ordering::Relaxed).max(1);
                 trackpads[trackpad_count] = TrackpadSlot {
                     raw_device: candidate as usize,
@@ -526,6 +574,7 @@ impl Capture {
             }
             let any_three_finger_drag = trackpads[..trackpad_count].iter().any(|t| t.three_finger_drag);
             ACTIVE_TOUCH_COUNT.store(0, Ordering::Release);
+            LAST_THREE_FINGER_US.store(0, Ordering::Release);
             THREE_FINGER_DRAG.store(any_three_finger_drag, Ordering::Release);
             let mut capture = Self {
                 shared: Box::new(Shared {
@@ -653,6 +702,7 @@ impl Drop for Capture {
         }
         CURRENT.store(std::ptr::null_mut(), Ordering::SeqCst);
         ACTIVE_TOUCH_COUNT.store(0, Ordering::Release);
+        LAST_THREE_FINGER_US.store(0, Ordering::Release);
         THREE_FINGER_DRAG.store(false, Ordering::Release);
         // SAFETY: same retained devices and registered callback, capture owner only.
         unsafe {
@@ -685,6 +735,7 @@ mod tests {
         for (key, value) in &values {
             println!("{key}={value}");
         }
+        println!("three_finger_drag_enabled={}", three_finger_drag_enabled());
         assert_eq!(values["capture_state"], if capture.is_some() { 2 } else { 3 });
         assert_eq!(values["capture_failure"] == 0, capture.is_some());
         assert!(values["capture_started_us"] > 0);

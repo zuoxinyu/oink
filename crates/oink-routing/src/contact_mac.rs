@@ -800,7 +800,9 @@ fn swipe_progress(axis: SwipeAxis, start: (f64, f64), now: (f64, f64), frame: &F
     let height = f64::from(frame.surface.height.max(1));
     match axis {
         // Positive progress means fingers moved left, matching the Mac wire.
-        SwipeAxis::Horizontal => (start.0 - now.0) / (width * SWIPE_SPAN),
+        // Cap effective horizontal span against pad height so wide 16:9 Windows
+        // laptop touchpads do not require ~1.6x longer physical travel sideways.
+        SwipeAxis::Horizontal => (start.0 - now.0) / (width.min(height * 1.35) * SWIPE_SPAN),
         // Negative progress means fingers moved up (Mission Control).
         SwipeAxis::Vertical => (now.1 - start.1) / (height * SWIPE_SPAN),
         SwipeAxis::Pinch => 0.0,

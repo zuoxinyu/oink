@@ -136,11 +136,14 @@ fn lookup(sender: u64) -> DeviceDesc {
             std::ptr::NonNull::new(p as *mut CFType).map(|p| CFRetained::from_raw(p))
         };
         let product = search("Product").and_then(|v| v.downcast_ref::<CFString>().map(|s| s.to_string()));
+        let accel = search("HIDPointerAccelerationType")
+            .or_else(|| search("HIDScrollAccelerationType"))
+            .and_then(|v| v.downcast_ref::<CFString>().map(|s| s.to_string()));
         let num = |key: &str| search(key).and_then(|v| v.downcast_ref::<CFNumber>().and_then(|n| n.as_i64()));
         let usage = (num("PrimaryUsagePage"), num("PrimaryUsage"));
         IOObjectRelease(service);
         DeviceDesc {
-            kind: classify(&class, product.as_deref(), usage),
+            kind: classify_with_accel(&class, product.as_deref(), accel.as_deref(), usage),
             class,
             product,
         }
@@ -148,13 +151,28 @@ fn lookup(sender: u64) -> DeviceDesc {
 }
 
 /// 按类名、产品名、主用途判断设备类型。
+#[cfg(test)]
 pub(crate) fn classify(class: &str, product: Option<&str>, usage: (Option<i64>, Option<i64>)) -> SourceKind {
+    classify_with_accel(class, product, None, usage)
+}
+
+/// 按类名、产品名、加速类型与主用途判断设备类型。
+/// 外部 Magic Trackpad 的 `AppleMultitouchDevice` 节点往往 `Product = None` 且沿父链继承
+/// `PrimaryUsage = (1, 2)`，但带有 `HIDPointerAccelerationType = "HIDTrackpadAcceleration"`；
+/// 读取加速类型可避免将其误判为 `Mouse`（同时 Magic Mouse 仍为 `HIDMouseAcceleration` → `Mouse`）。
+pub(crate) fn classify_with_accel(
+    class: &str,
+    product: Option<&str>,
+    accel: Option<&str>,
+    usage: (Option<i64>, Option<i64>),
+) -> SourceKind {
     let c = class.to_ascii_lowercase();
     let p = product.unwrap_or("").to_ascii_lowercase();
-    if c.contains("trackpad") || c.contains("touchpad") {
+    let a = accel.unwrap_or("").to_ascii_lowercase();
+    if c.contains("trackpad") || c.contains("touchpad") || a.contains("trackpad") || a.contains("touchpad") {
         return SourceKind::Touchpad;
     }
-    if c.contains("mouse") || c.contains("pointing") {
+    if c.contains("mouse") || c.contains("pointing") || a.contains("mouse") {
         return SourceKind::Mouse;
     }
     if c.contains("keyboard") {
@@ -243,6 +261,27 @@ mod tests {
         assert_eq!(
             classify("IOHIDEventDriver", None, (Some(0x0D), Some(5))),
             SourceKind::Touchpad
+        );
+        // External Apple Magic Trackpad's AppleMultitouchDevice inherits (1, 2) with Product=None
+        // but exposes HIDTrackpadAcceleration.
+        assert_eq!(
+            classify_with_accel(
+                "AppleMultitouchDevice",
+                None,
+                Some("HIDTrackpadAcceleration"),
+                (Some(1), Some(2)),
+            ),
+            SourceKind::Touchpad
+        );
+        // Magic Mouse / USB mice expose HIDMouseAcceleration -> Mouse.
+        assert_eq!(
+            classify_with_accel(
+                "AppleMultitouchDevice",
+                None,
+                Some("HIDMouseAcceleration"),
+                (Some(1), Some(2)),
+            ),
+            SourceKind::Mouse
         );
         assert_eq!(classify("Foo", None, (None, None)), SourceKind::Unknown);
     }

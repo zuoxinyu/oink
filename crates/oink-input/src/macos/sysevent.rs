@@ -27,12 +27,17 @@
 //!
 //! 合成的事件都带本项目的注入标记（`kCGEventSourceUserData` = `MAGIC`），截获回调据此跳过。
 
-use objc2_core_foundation::CFRetained;
-use objc2_core_graphics::{CGEvent, CGEventField, CGEventFlags, CGEventTapLocation, CGEventType};
+use std::ffi::{CStr, c_void};
+use std::sync::OnceLock;
+
+use objc2_core_foundation::{CFRetained, CFString};
+use objc2_core_graphics::{
+    CGEvent, CGEventField, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation, CGEventType,
+};
 use oink_foundation::input::{Gesture, GesturePhase, SwipeAxis};
 
-use super::inject::MAGIC;
-use super::keymap::{AuxKey, NX_SUBTYPE_AUX_CONTROL_BUTTONS};
+use super::inject::{MAGIC, MAGIC_SYSTEM_HOTKEY, device_bits};
+use super::keymap::{self, AuxKey, NX_SUBTYPE_AUX_CONTROL_BUTTONS};
 
 /// CGEvent 类型：系统定义事件。
 pub(crate) const TYPE_SYSDEFINED: u32 = 14;
@@ -303,9 +308,239 @@ pub(crate) fn synth_gesture(g: &Gesture) -> Vec<Synth> {
     }
 }
 
+/// macOS 27+ removed `DOCKGestures` handling for synthetic `TYPE_DOCK_CONTROL`
+/// motions 1/2/3 (`DOCKGestureDefaultHandler.handleGestureEvent:` is a no-op;
+/// `WindowManager.SystemGestureManager` rejects synthetic CGEvents without a
+/// private kernel `IOHIDEvent`). Execute Dock gestures discretely on `Ended`
+/// via `CoreDockSendNotification` (still wired in `Dock.app` `SendNotification`)
+/// and WindowServer symbolic hotkeys (`CGSGetSymbolicHotKeyValue`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MacOs27DockAction {
+    MissionControl,
+    AppExpose,
+    ShowDesktop,
+    Launchpad,
+    SpaceLeft,
+    SpaceRight,
+}
+
+impl MacOs27DockAction {
+    fn core_dock_notification(self) -> Option<&'static str> {
+        match self {
+            Self::MissionControl => Some("com.apple.expose.awake"),
+            Self::AppExpose => Some("com.apple.expose.front.awake"),
+            Self::ShowDesktop => Some("com.apple.showdesktop.awake"),
+            Self::Launchpad => Some("com.apple.launchpad.toggle"),
+            Self::SpaceLeft | Self::SpaceRight => None,
+        }
+    }
+
+    /// `(symbolic_hotkey_id, fallback_vk_if_cgs_lookup_unavailable, fallback_mods)`
+    fn symbolic_hotkey(self) -> (u32, Option<(u16, u32)>) {
+        const CTRL_FN: u32 = (CGEventFlags::MaskControl.0 | CGEventFlags::MaskSecondaryFn.0) as u32;
+        const FN_ONLY: u32 = CGEventFlags::MaskSecondaryFn.0 as u32;
+        match self {
+            Self::MissionControl => (32, Some((126, CTRL_FN))),
+            Self::AppExpose => (33, Some((125, CTRL_FN))),
+            Self::ShowDesktop => (36, Some((103, FN_ONLY))),
+            Self::Launchpad => (160, None),
+            Self::SpaceLeft => (79, Some((123, CTRL_FN))),
+            Self::SpaceRight => (81, Some((124, CTRL_FN))),
+        }
+    }
+}
+
+fn parse_macos_major(version: &str) -> Option<u32> {
+    version.trim().split('.').next()?.parse().ok()
+}
+
+fn macos_major_version() -> u32 {
+    static MAJOR: OnceLock<u32> = OnceLock::new();
+    *MAJOR.get_or_init(|| {
+        let mut buf = [0u8; 64];
+        let mut len = buf.len();
+        // SAFETY: read-only sysctl query into stack buffer.
+        let rc = unsafe {
+            libc::sysctlbyname(
+                c"kern.osproductversion".as_ptr(),
+                buf.as_mut_ptr().cast(),
+                &mut len,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if rc != 0 || len == 0 {
+            return 0;
+        }
+        let end = buf[..len.min(buf.len())]
+            .iter()
+            .position(|&b| b == 0)
+            .unwrap_or(len.min(buf.len()));
+        std::str::from_utf8(&buf[..end])
+            .ok()
+            .and_then(parse_macos_major)
+            .unwrap_or(0)
+    })
+}
+
+fn macos_27_dock_action(g: &Gesture) -> Option<MacOs27DockAction> {
+    let Gesture::DockSwipe {
+        axis,
+        phase: GesturePhase::Ended,
+        progress,
+        ..
+    } = *g
+    else {
+        return None;
+    };
+    if !progress.is_finite() || progress == 0.0 {
+        return None;
+    }
+    Some(match axis {
+        // Wire convention: Vertical < 0 = fingers up (Mission Control), > 0 = fingers down (App Exposé).
+        SwipeAxis::Vertical if progress < 0.0 => MacOs27DockAction::MissionControl,
+        SwipeAxis::Vertical => MacOs27DockAction::AppExpose,
+        // Wire convention: Pinch > 0 = spread outward (Show Desktop), < 0 = pinch inward (Launchpad/Apps).
+        SwipeAxis::Pinch if progress > 0.0 => MacOs27DockAction::ShowDesktop,
+        SwipeAxis::Pinch => MacOs27DockAction::Launchpad,
+        // Wire convention: Horizontal > 0 = fingers left (move right a space), < 0 = fingers right (move left a space).
+        SwipeAxis::Horizontal if progress > 0.0 => MacOs27DockAction::SpaceRight,
+        SwipeAxis::Horizontal => MacOs27DockAction::SpaceLeft,
+    })
+}
+
+type CoreDockSendNotificationFn = unsafe extern "C" fn(*const CFString, *const c_void) -> i32;
+type CgsIsSymbolicHotKeyEnabledFn = unsafe extern "C" fn(u32) -> bool;
+type CgsGetSymbolicHotKeyValueFn = unsafe extern "C" fn(u32, *mut u16, *mut u16, *mut u32) -> i32;
+
+fn core_dock_send_notification_fn() -> Option<CoreDockSendNotificationFn> {
+    static FN: OnceLock<Option<CoreDockSendNotificationFn>> = OnceLock::new();
+    *FN.get_or_init(|| {
+        const PATH: &CStr =
+            c"/System/Library/Frameworks/ApplicationServices.framework/Frameworks/HIServices.framework/HIServices";
+        // SAFETY: dlopen HIServices (system framework, kept resident) and resolve CoreDockSendNotification.
+        unsafe {
+            let lib = libc::dlopen(PATH.as_ptr(), libc::RTLD_LAZY | libc::RTLD_LOCAL);
+            if lib.is_null() {
+                return None;
+            }
+            let sym = libc::dlsym(lib, c"CoreDockSendNotification".as_ptr());
+            (!sym.is_null()).then(|| std::mem::transmute::<*mut c_void, CoreDockSendNotificationFn>(sym))
+        }
+    })
+}
+
+fn cgs_symbolic_hotkey_fns() -> Option<(CgsIsSymbolicHotKeyEnabledFn, CgsGetSymbolicHotKeyValueFn)> {
+    static FNS: OnceLock<Option<(CgsIsSymbolicHotKeyEnabledFn, CgsGetSymbolicHotKeyValueFn)>> = OnceLock::new();
+    *FNS.get_or_init(|| {
+        let enabled = super::system::find_symbol(c"CGSIsSymbolicHotKeyEnabled");
+        let value = super::system::find_symbol(c"CGSGetSymbolicHotKeyValue");
+        if enabled.is_null() || value.is_null() {
+            return None;
+        }
+        // SAFETY: private CoreGraphics SPI signatures verified against macOS 27.2.1.
+        unsafe {
+            Some((
+                std::mem::transmute::<*mut c_void, CgsIsSymbolicHotKeyEnabledFn>(enabled),
+                std::mem::transmute::<*mut c_void, CgsGetSymbolicHotKeyValueFn>(value),
+            ))
+        }
+    })
+}
+
+fn symbolic_hotkey_flags(vk: u16, mods: u32) -> CGEventFlags {
+    let mut raw = u64::from(mods) | CGEventFlags::MaskNonCoalesced.0;
+    if raw & CGEventFlags::MaskControl.0 != 0 {
+        raw |= device_bits::LCTL;
+    }
+    if raw & CGEventFlags::MaskShift.0 != 0 {
+        raw |= device_bits::LSHIFT;
+    }
+    if raw & CGEventFlags::MaskAlternate.0 != 0 {
+        raw |= device_bits::LALT;
+    }
+    if raw & CGEventFlags::MaskCommand.0 != 0 {
+        raw |= device_bits::LCMD;
+    }
+    if keymap::is_mac_keypad(vk) {
+        raw |= CGEventFlags::MaskNumericPad.0;
+    }
+    if keymap::is_mac_function(vk) {
+        raw |= CGEventFlags::MaskSecondaryFn.0;
+    }
+    CGEventFlags(raw)
+}
+
+fn post_symbolic_hotkey(hotkey_id: u32, fallback: Option<(u16, u32)>) -> bool {
+    let (vk, mods) = if let Some((is_enabled, get_value)) = cgs_symbolic_hotkey_fns() {
+        // SAFETY: verified CGS SPI signatures; out-params initialized.
+        let enabled = unsafe { is_enabled(hotkey_id) };
+        if !enabled {
+            tracing::debug!(hotkey_id, "gesture injection: macOS symbolic hotkey disabled");
+            return false;
+        }
+        let (mut unichar, mut vk, mut mods) = (0u16, 0u16, 0u32);
+        // SAFETY: valid out pointers.
+        let rc = unsafe { get_value(hotkey_id, &mut unichar, &mut vk, &mut mods) };
+        if rc != 0 || vk == 0xffff {
+            tracing::debug!(hotkey_id, rc, vk, "gesture injection: macOS symbolic hotkey unbound");
+            return false;
+        }
+        (vk, mods)
+    } else if let Some(pair) = fallback {
+        pair
+    } else {
+        return false;
+    };
+
+    let src = CGEventSource::new(CGEventSourceStateID::Private);
+    let src_ref = src.as_deref();
+    let Some(down) = CGEvent::new_keyboard_event(src_ref, vk, true) else {
+        return false;
+    };
+    let Some(up) = CGEvent::new_keyboard_event(src_ref, vk, false) else {
+        return false;
+    };
+    let flags = symbolic_hotkey_flags(vk, mods);
+    for ev in [&down, &up] {
+        CGEvent::set_flags(Some(ev), flags);
+        CGEvent::set_integer_value_field(Some(ev), CGEventField::EventSourceUserData, MAGIC_SYSTEM_HOTKEY);
+    }
+    CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&down));
+    CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&up));
+    true
+}
+
+fn post_macos_27_dock_action(action: MacOs27DockAction) -> bool {
+    if let Some(name) = action.core_dock_notification()
+        && let Some(send) = core_dock_send_notification_fn()
+    {
+        let cf_name = CFString::from_str(name);
+        // SAFETY: CoreDockSendNotification(CFStringRef, NULL) verified on macOS 27.2.1;
+        // pure Mach RPC returning 0 (noErr) on success, no AppKit/main-thread requirement.
+        let rc = unsafe { send(&*cf_name, std::ptr::null()) };
+        if rc == 0 {
+            return true;
+        }
+        tracing::debug!(?action, name, rc, "gesture injection: CoreDockSendNotification failed, trying hotkey");
+    }
+    let (hotkey_id, fallback) = action.symbolic_hotkey();
+    post_symbolic_hotkey(hotkey_id, fallback)
+}
+
 /// 投递合成的手势事件（位置取当前光标，应用内手势发给光标下的窗口）。一次手势的各帧先全部建好，
 /// 用同一个时间戳按顺序投递（原生 Dock 帧与它前面的类型 29 事件同一时间戳）；建不出来就一帧也不投。
+/// macOS 27+ 上 `Dock.app` 已移除合成 `TYPE_DOCK_CONTROL` 的处理，Dock 手势在 `Ended` 阶段通过
+/// `CoreDockSendNotification` 与系统符号热键触发；应用内手势（缩放/旋转/智能缩放）仍走类型 29。
 pub(crate) fn post_gesture(g: &Gesture) -> bool {
+    if matches!(g, Gesture::DockSwipe { .. }) && macos_major_version() >= 27 {
+        let Some(action) = macos_27_dock_action(g) else {
+            return true;
+        };
+        let ok = post_macos_27_dock_action(action);
+        tracing::debug!(?g, ?action, ok, "gesture injection: macOS 27+ discrete dock action");
+        return ok;
+    }
     let mut events = Vec::new();
     for (frame, s) in synth_gesture(g).into_iter().enumerate() {
         let Some(ev): Option<CFRetained<CGEvent>> = CGEvent::new(None) else {
@@ -323,8 +558,13 @@ pub(crate) fn post_gesture(g: &Gesture) -> bool {
         CGEvent::set_integer_value_field(Some(&ev), CGEventField::EventSourceUserData, MAGIC);
         events.push((s.ty, ev));
     }
-    let Some(timestamp) = events.first().map(|(_, ev)| CGEvent::timestamp(Some(ev))) else {
+    let Some(raw_timestamp) = events.first().map(|(_, ev)| CGEvent::timestamp(Some(ev))) else {
         return true;
+    };
+    let timestamp = if raw_timestamp == 0 {
+        super::tap::now_event_ns()
+    } else {
+        raw_timestamp
     };
     for (frame, (event_type, ev)) in events.iter().enumerate() {
         let ev: &CGEvent = ev;
@@ -695,5 +935,86 @@ mod tests {
         // 类型 30 但不是 Dock 轻扫。
         let ints = HashMap::from([(field::HID_TYPE, hid_type::ZOOM), (field::PHASE, 2)]);
         assert_eq!(parse_gesture(TYPE_DOCK_CONTROL, int(ints), |_| 0.0), None);
+    }
+
+    #[test]
+    fn parses_macos_major_version() {
+        assert_eq!(parse_macos_major("27.2.1"), Some(27));
+        assert_eq!(parse_macos_major("26.6.2\n"), Some(26));
+        assert_eq!(parse_macos_major("14.7.8"), Some(14));
+        assert_eq!(parse_macos_major(""), None);
+        assert!(macos_major_version() >= 14);
+    }
+
+    #[test]
+    fn macos_27_dock_action_maps_all_six_gestures_only_on_ended() {
+        let swipe = |axis, phase, progress| Gesture::DockSwipe {
+            axis,
+            phase,
+            progress,
+            velocity: 0.0,
+        };
+        // Non-Ended phases never fire discrete actions.
+        for phase in [GesturePhase::Began, GesturePhase::Changed, GesturePhase::Cancelled] {
+            assert_eq!(macos_27_dock_action(&swipe(SwipeAxis::Vertical, phase, -0.7)), None);
+            assert_eq!(macos_27_dock_action(&swipe(SwipeAxis::Horizontal, phase, 0.7)), None);
+            assert_eq!(macos_27_dock_action(&swipe(SwipeAxis::Pinch, phase, 0.7)), None);
+        }
+        assert_eq!(
+            macos_27_dock_action(&swipe(SwipeAxis::Vertical, GesturePhase::Ended, -0.55)),
+            Some(MacOs27DockAction::MissionControl)
+        );
+        assert_eq!(
+            macos_27_dock_action(&swipe(SwipeAxis::Vertical, GesturePhase::Ended, 0.55)),
+            Some(MacOs27DockAction::AppExpose)
+        );
+        assert_eq!(
+            macos_27_dock_action(&swipe(SwipeAxis::Pinch, GesturePhase::Ended, 0.6)),
+            Some(MacOs27DockAction::ShowDesktop)
+        );
+        assert_eq!(
+            macos_27_dock_action(&swipe(SwipeAxis::Pinch, GesturePhase::Ended, -0.6)),
+            Some(MacOs27DockAction::Launchpad)
+        );
+        // Horizontal > 0 = fingers swiped left -> move right a space (hotkey 81).
+        assert_eq!(
+            macos_27_dock_action(&swipe(SwipeAxis::Horizontal, GesturePhase::Ended, 0.6)),
+            Some(MacOs27DockAction::SpaceRight)
+        );
+        // Horizontal < 0 = fingers swiped right -> move left a space (hotkey 79).
+        assert_eq!(
+            macos_27_dock_action(&swipe(SwipeAxis::Horizontal, GesturePhase::Ended, -0.6)),
+            Some(MacOs27DockAction::SpaceLeft)
+        );
+        assert_eq!(macos_27_dock_action(&swipe(SwipeAxis::Horizontal, GesturePhase::Ended, 0.0)), None);
+        assert_eq!(
+            macos_27_dock_action(&swipe(SwipeAxis::Horizontal, GesturePhase::Ended, f64::NAN)),
+            None
+        );
+        assert_eq!(
+            macos_27_dock_action(&Gesture::Magnify {
+                phase: GesturePhase::Ended,
+                amount: 0.2,
+            }),
+            None
+        );
+    }
+
+    #[test]
+    fn symbolic_hotkey_flags_preserve_modifiers_and_arrow_bits() {
+        let ctrl_fn = (CGEventFlags::MaskControl.0 | CGEventFlags::MaskSecondaryFn.0) as u32;
+        let flags = symbolic_hotkey_flags(124, ctrl_fn);
+        assert_ne!(flags.0 & CGEventFlags::MaskControl.0, 0);
+        assert_ne!(flags.0 & CGEventFlags::MaskSecondaryFn.0, 0);
+        assert_ne!(flags.0 & CGEventFlags::MaskNumericPad.0, 0);
+        assert_ne!(flags.0 & device_bits::LCTL, 0);
+        assert_ne!(flags.0 & CGEventFlags::MaskNonCoalesced.0, 0);
+        // Custom non-function key with only Command+Shift must not gain SecondaryFn or NumericPad.
+        let custom = (CGEventFlags::MaskCommand.0 | CGEventFlags::MaskShift.0) as u32;
+        let custom_flags = symbolic_hotkey_flags(0x00, custom);
+        assert_eq!(custom_flags.0 & CGEventFlags::MaskSecondaryFn.0, 0);
+        assert_eq!(custom_flags.0 & CGEventFlags::MaskNumericPad.0, 0);
+        assert_ne!(custom_flags.0 & device_bits::LCMD, 0);
+        assert_ne!(custom_flags.0 & device_bits::LSHIFT, 0);
     }
 }
