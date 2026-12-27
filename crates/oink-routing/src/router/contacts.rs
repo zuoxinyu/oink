@@ -139,6 +139,17 @@ impl Router {
             None
         }
     }
+    /// True when the active remote mouse target is a Windows peer that
+    /// advertises native Precision Touchpad contact injection and our source
+    /// contact capture is not faulted.
+    pub fn remote_accepts_touchpad_contacts(&self) -> bool {
+        (self.contacts_healthy || !self.contacts_observed)
+            && self.contacts_destination().is_some_and(|peer| {
+                self.peers
+                    .get(&peer)
+                    .is_some_and(|p| p.os == Os::Windows && p.touchpad_contacts.is_some())
+            })
+    }
     pub(super) fn contacts_route(&mut self, ev: &CapturedEvent) -> Option<Disposition> {
         let target = self.contacts_destination();
         if self.contacts_target != target {
@@ -373,6 +384,10 @@ impl Router {
             self.receive_windows_contacts(origin, frame, now);
             return;
         }
+        if let Some(peer) = self.peers.get_mut(&origin) {
+            peer.contacts_seen = true;
+        }
+        self.pending_gesture.clear_origin(origin);
         // No forwarding: focus handoff cancels the old target locally and at source.
         if self.holder != self.me() || self.claim != self.me() {
             self.diagnostic_contact_gate(origin, &InputMsg::TouchpadContacts(frame), 8);
@@ -630,6 +645,70 @@ impl PendingContacts {
         self.origin = None;
         self.len = 0;
         self.active = 0;
+    }
+}
+
+const PENDING_GESTURE_CAP: usize = 64;
+/// Holds system gestures briefly on Windows 11 while waiting to see whether
+/// raw TouchpadContacts arrive for the same touch (delayed ~8 ms on macOS).
+/// If no contacts arrive (e.g. capture unavailable, fault, or AwaitLift), the
+/// buffered gesture flushes to `win_actions` instead of being silently dropped.
+#[derive(Debug, Default)]
+pub(super) struct PendingGesture {
+    pub(super) origin: Option<DeviceId>,
+    frames: Vec<Gesture>,
+}
+impl PendingGesture {
+    pub(super) fn clear(&mut self) {
+        self.origin = None;
+        self.frames.clear();
+    }
+    pub(super) fn clear_origin(&mut self, origin: DeviceId) {
+        if self.origin == Some(origin) {
+            self.clear();
+        }
+    }
+    fn push(&mut self, gesture: Gesture) {
+        if self.frames.len() < PENDING_GESTURE_CAP {
+            self.frames.push(gesture);
+        } else if let Some(last) = self.frames.last_mut() {
+            match (*last, gesture) {
+                (
+                    Gesture::DockSwipe {
+                        axis: a1,
+                        progress: p1,
+                        ..
+                    },
+                    Gesture::DockSwipe {
+                        axis: a2,
+                        phase,
+                        progress: p2,
+                        velocity,
+                    },
+                ) if a1 == a2 => {
+                    let progress = if p1.abs() > p2.abs() && !phase.is_end() { p1 } else { p2 };
+                    *last = Gesture::DockSwipe {
+                        axis: a2,
+                        phase,
+                        progress,
+                        velocity,
+                    };
+                }
+                (Gesture::Magnify { amount: a1, .. }, Gesture::Magnify { phase, amount: a2 }) => {
+                    *last = Gesture::Magnify {
+                        phase,
+                        amount: a1 + a2,
+                    };
+                }
+                (Gesture::Rotate { degrees: d1, .. }, Gesture::Rotate { phase, degrees: d2 }) => {
+                    *last = Gesture::Rotate {
+                        phase,
+                        degrees: d1 + d2,
+                    };
+                }
+                _ => *last = gesture,
+            }
+        }
     }
 }
 #[derive(Clone, Copy)]
@@ -937,10 +1016,80 @@ impl Router {
         }
     }
 
+    /// Fallback for Windows 11 when `filter_multifinger` put a system Gesture on
+    /// `MultiPath::Native` expecting raw TouchpadContacts, but the sender emits
+    /// no contacts for this touch (e.g. Mac contact capture unavailable or in
+    /// AwaitLift). Buffers briefly so contacts arriving within the ~8 ms delay
+    /// still win cleanly without duplicate injection.
+    pub(super) fn fallback_remote_gesture(&mut self, origin: DeviceId, gesture: Gesture) {
+        if self.cfg.os != Os::Windows {
+            return;
+        }
+        let owner_contacts = self.contacts_received.is_some_and(|(o, _)| o == origin);
+        if gesture.starts() {
+            self.pending_gesture.clear_origin(origin);
+            if owner_contacts {
+                return;
+            }
+            if gesture.ends() {
+                // Single-frame gesture (e.g. SmartMagnify): filter_multifinger already
+                // cleaned up multifinger when idle. Only pass through if no contacts
+                // were ever seen from this peer and no active/retired touch exists.
+                let peer_sent_contacts = self.peers.get(&origin).is_some_and(|p| p.contacts_seen);
+                let blocked = self.multifinger.get(&origin).is_some_and(|s| s.contacts || s.retired);
+                if !peer_sent_contacts && !blocked {
+                    self.out.push(Output::Inject(InjectEvent::Gesture(gesture)));
+                }
+                return;
+            }
+            let eligible = self
+                .multifinger
+                .get(&origin)
+                .is_some_and(|s| s.path == MultiPath::Native && !s.retired && !s.contacts);
+            if eligible {
+                self.pending_gesture.origin = Some(origin);
+                self.pending_gesture.frames.clear();
+                self.pending_gesture.push(gesture);
+            }
+            return;
+        }
+        if self.pending_gesture.origin != Some(origin) {
+            return;
+        }
+        if owner_contacts || self.multifinger.get(&origin).is_some_and(|s| s.contacts || s.retired) {
+            self.pending_gesture.clear();
+            return;
+        }
+        self.pending_gesture.push(gesture);
+        let peer_sent_contacts = self.peers.get(&origin).is_some_and(|p| p.contacts_seen);
+        let flush_frames = if peer_sent_contacts { 5 } else { 3 };
+        if !gesture.ends() && self.pending_gesture.frames.len() < flush_frames {
+            return;
+        }
+        let frames = std::mem::take(&mut self.pending_gesture.frames);
+        self.pending_gesture.origin = None;
+        if !gesture.ends()
+            && let Some(state) = self.multifinger.get_mut(&origin)
+        {
+            // Promote the remainder of this gesture to MappedGestures so further
+            // frames stream live and late contacts cannot double-inject.
+            state.path = MultiPath::MappedGestures;
+        }
+        for g in frames {
+            if g.ends() {
+                self.gesture_active.remove(&origin);
+            } else {
+                self.gesture_active.insert(origin, g);
+            }
+            self.out.push(Output::Inject(InjectEvent::Gesture(g)));
+        }
+    }
+
     pub(super) fn retire_received_multifinger(&mut self) {
         self.cancel_received_contacts();
         self.cancel_mac_contacts(None);
         self.pending_contacts.clear();
+        self.pending_gesture.clear();
         let mut cancel_scroll = false;
         for state in self.multifinger.values_mut() {
             cancel_scroll |= state.scroll.as_mut().is_some_and(ScrollPaths::retire);
@@ -2501,5 +2650,136 @@ mod tests {
                 ..
             })
         )));
+    }
+
+    #[test]
+    fn windows_falls_back_to_mapped_gestures_when_mac_sends_no_contacts() {
+        let (mut r, origin) = options_router(true, true, true);
+        let send_g = |r: &mut Router, g: Gesture| {
+            r.remote_gesture(
+                origin,
+                0,
+                g,
+                InputMsg::Gesture {
+                    source: SourceKind::Touchpad,
+                    gesture: g,
+                },
+            );
+        };
+        // Short DockSwipe (Began + Ended) from a Mac without contact capture must
+        // inject on Windows 11 instead of being silently swallowed.
+        send_g(
+            &mut r,
+            Gesture::DockSwipe {
+                axis: oink_foundation::input::SwipeAxis::Vertical,
+                phase: GesturePhase::Began,
+                progress: -0.05,
+                velocity: 0.0,
+            },
+        );
+        assert!(r.out.is_empty(), "Began waits briefly for possible delayed contacts");
+        send_g(
+            &mut r,
+            Gesture::DockSwipe {
+                axis: oink_foundation::input::SwipeAxis::Vertical,
+                phase: GesturePhase::Ended,
+                progress: -0.35,
+                velocity: -1.2,
+            },
+        );
+        let injected: Vec<_> = r
+            .out
+            .iter()
+            .filter_map(|o| match o {
+                Output::Inject(InjectEvent::Gesture(g)) => Some(*g),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(injected.len(), 2);
+        assert!(matches!(
+            injected[1],
+            Gesture::DockSwipe {
+                phase: GesturePhase::Ended,
+                ..
+            }
+        ));
+
+        // Continuous Magnify flushes after 3 frames and streams subsequent frames live.
+        r.out.clear();
+        for (i, phase) in [
+            GesturePhase::Began,
+            GesturePhase::Changed,
+            GesturePhase::Changed,
+            GesturePhase::Changed,
+            GesturePhase::Ended,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            send_g(&mut r, Gesture::Magnify { phase, amount: 0.1 });
+            if i < 2 {
+                assert!(r.out.is_empty());
+            } else if i == 2 {
+                assert_eq!(r.out.len(), 3, "flushes buffered frames once no contacts arrive");
+            } else {
+                assert_eq!(r.out.len(), i + 1, "remaining frames stream live");
+            }
+        }
+    }
+
+    #[test]
+    fn windows_suppresses_stashed_gesture_when_delayed_contacts_arrive() {
+        let (mut r, origin) = options_router(true, true, true);
+        let send_g = |r: &mut Router, g: Gesture| {
+            r.remote_gesture(
+                origin,
+                0,
+                g,
+                InputMsg::Gesture {
+                    source: SourceKind::Touchpad,
+                    gesture: g,
+                },
+            );
+        };
+        send_g(
+            &mut r,
+            Gesture::Magnify {
+                phase: GesturePhase::Began,
+                amount: 0.05,
+            },
+        );
+        assert!(r.out.is_empty());
+        // Delayed TouchpadContacts arrive within the 8 ms prelude window.
+        let first = sample(0, 2, 1000);
+        r.receive_contacts(origin, Frame::between(None, &first));
+        assert!(
+            r.out
+                .iter()
+                .any(|o| matches!(o, Output::Inject(InjectEvent::TouchpadContacts(_))))
+        );
+        assert!(
+            !r.out
+                .iter()
+                .any(|o| matches!(o, Output::Inject(InjectEvent::Gesture(_))))
+        );
+        r.out.clear();
+        send_g(
+            &mut r,
+            Gesture::Magnify {
+                phase: GesturePhase::Changed,
+                amount: 0.1,
+            },
+        );
+        send_g(
+            &mut r,
+            Gesture::Magnify {
+                phase: GesturePhase::Ended,
+                amount: 0.0,
+            },
+        );
+        assert!(
+            r.out.is_empty(),
+            "gesture must stay suppressed once native contacts claim the touch"
+        );
     }
 }

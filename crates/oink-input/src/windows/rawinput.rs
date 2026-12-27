@@ -37,7 +37,7 @@ use windows::Win32::UI::WindowsAndMessaging::GetMessageTime;
 use oink_foundation::contacts::Sample;
 
 use super::ptp_hid::Layout;
-use crate::ptp::{Assembler, device_id};
+use crate::ptp::{Assembler, EntryAttestation, device_id};
 
 /// 触摸板「有手指」的判定窗口。
 pub(crate) const TOUCH_WINDOW: Duration = Duration::from_millis(100);
@@ -116,7 +116,7 @@ pub(crate) fn unregister() {
     }
 }
 
-const MAX_SAMPLES: usize = 8;
+const MAX_SAMPLES: usize = 16;
 
 #[derive(Debug)]
 struct Pad {
@@ -133,6 +133,7 @@ pub(crate) struct RawTracker {
     pub motion: Option<(f64, f64)>,
     samples: [Sample; MAX_SAMPLES],
     sample_len: usize,
+    attestation: EntryAttestation,
     /// Last time a multi-finger (>= 2) contact sample was emitted.
     last_multifinger: Option<Instant>,
     /// 最近一次「有触点」的触摸板报告。
@@ -169,6 +170,17 @@ impl RawTracker {
             .is_some_and(|t| now.saturating_duration_since(t) < MULTIFINGER_KEY_TAIL)
     }
 
+    pub(crate) fn any_touching(&self) -> bool {
+        self.pads
+            .values()
+            .any(|pad| pad.assembler.as_ref().is_some_and(Assembler::touching))
+    }
+
+    pub(crate) fn on_mode_change(&mut self, remote: bool) {
+        let touching = self.any_touching();
+        self.attestation.on_mode_change(remote, touching);
+    }
+
     pub(crate) fn take_samples(&mut self) -> ([Sample; MAX_SAMPLES], usize) {
         let len = self.sample_len;
         self.sample_len = 0;
@@ -176,6 +188,12 @@ impl RawTracker {
     }
 
     fn push_sample(&mut self, sample: Sample, now: Instant) {
+        if let Some(lift) = self.attestation.attest_before(sample)
+            && self.sample_len < MAX_SAMPLES
+        {
+            self.samples[self.sample_len] = lift;
+            self.sample_len += 1;
+        }
         if self.sample_len < MAX_SAMPLES {
             self.samples[self.sample_len] = sample;
             self.sample_len += 1;
@@ -189,7 +207,9 @@ impl RawTracker {
         }
     }
 
-    pub(crate) fn on_input(&mut self, lparam: LPARAM, now: Instant, clipped: bool, _remote: bool) {
+    pub(crate) fn on_input(&mut self, lparam: LPARAM, now: Instant, clipped: bool, remote: bool) {
+        let touching = self.any_touching();
+        self.attestation.sync_remote(remote, touching);
         // SAFETY: reads the timestamp of the WM_INPUT currently dispatched.
         let message_time = unsafe { GetMessageTime() } as u32;
         super::wheel_origin::dispatched(lparam.0);
@@ -416,5 +436,23 @@ mod registration_tests {
         assert!(!tracker.multifinger_key_tail(t0 + MULTIFINGER_KEY_TAIL));
         assert!(tracker.multifinger_wheel_tail(t0 + MULTIFINGER_KEY_TAIL));
         assert!(!tracker.multifinger_wheel_tail(t0 + MULTIFINGER_WHEEL_TAIL));
+    }
+
+    #[test]
+    fn remote_entry_while_idle_prepends_lift_attestation_before_first_touch() {
+        let mut tracker = RawTracker::default();
+        let t0 = Instant::now();
+        tracker.on_mode_change(true);
+        let mut two_fingers = Sample::default();
+        two_fingers.device = 7;
+        two_fingers.time_us = 12_000;
+        two_fingers.len = 2;
+        tracker.push_sample(two_fingers, t0);
+        let (samples, len) = tracker.take_samples();
+        assert_eq!(len, 2);
+        assert_eq!(samples[0].len, 0);
+        assert_eq!(samples[0].device, 7);
+        assert_eq!(samples[0].time_us, 12_000);
+        assert_eq!(samples[1].len, 2);
     }
 }

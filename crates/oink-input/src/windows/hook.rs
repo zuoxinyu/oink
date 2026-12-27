@@ -909,6 +909,7 @@ fn run(
                             st.hider.cancel_park();
                             st.hider.show();
                             st.mode = CaptureMode::Local;
+                            st.raw.on_mode_change(false);
                             st.relative_requested = false;
                             st.drag_anchor = None;
                             st.restore_watch = None;
@@ -1050,6 +1051,7 @@ fn process_commands() {
                     st.raw_capture.update(false, st.park);
                     st.pending = None;
                     st.mode = CaptureMode::Local;
+                    st.raw.on_mode_change(false);
                     st.hider.show();
                 });
                 // SAFETY: 结束本线程的消息循环。
@@ -1603,6 +1605,7 @@ impl State {
                     self.mode = CaptureMode::Remote {
                         park: to_point(self.park),
                     };
+                    self.raw.on_mode_change(true);
                     self.restore_watch = None;
                     self.update_raw_capture();
                     return;
@@ -1614,6 +1617,7 @@ impl State {
                 self.mode = CaptureMode::Remote {
                     park: to_point(self.park),
                 };
+                self.raw.on_mode_change(true);
                 self.update_raw_capture();
             }
             Transition::Local(at) => {
@@ -1626,6 +1630,7 @@ impl State {
                 }
                 let was_hidden = self.hider.is_hidden();
                 self.mode = CaptureMode::Local;
+                self.raw.on_mode_change(false);
                 self.begin_restore(at);
                 if at.is_some() && self.hider.is_hidden() {
                     if via != Via::Marker {

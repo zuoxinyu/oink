@@ -433,6 +433,9 @@ enum HeldItem {
 struct Peer {
     touchpad_contacts: Option<u8>,
     touchpad_options: bool,
+    /// True once this peer has delivered at least one raw TouchpadContacts frame
+    /// during the current session (reset on disconnect/re-boot).
+    contacts_seen: bool,
     /// A phone (DeviceFacts `device_kind` Mobile): its control page sends
     /// what a Mac trackpad sends (see [`Peer::trackpad_source`]).
     mobile: bool,
@@ -467,6 +470,7 @@ impl Peer {
         Self {
             touchpad_contacts: None,
             touchpad_options: false,
+            contacts_seen: false,
             mobile: false,
             scroll_pixels: false,
             pointer_move_hidden: false,
@@ -679,6 +683,7 @@ pub struct Router {
     accept_contacts: bool,
     multifinger: HashMap<DeviceId, contacts::MultiFinger>,
     pending_contacts: contacts::PendingContacts,
+    pending_gesture: contacts::PendingGesture,
     contacts: crate::contacts::Source,
     contacts_target: Option<DeviceId>,
     contacts_received: Option<(DeviceId, u32)>,
@@ -825,6 +830,7 @@ impl Router {
             accept_contacts: true,
             multifinger: HashMap::new(),
             pending_contacts: contacts::PendingContacts::default(),
+            pending_gesture: contacts::PendingGesture::default(),
             contacts: Default::default(),
             contacts_target: None,
             contacts_received: None,
@@ -3439,8 +3445,10 @@ impl Router {
             }
         }
         if !self.filter_multifinger(origin, contacts::MultiEvent::Gesture(gesture)) {
+            self.fallback_remote_gesture(origin, gesture);
             return;
         }
+        self.pending_gesture.clear_origin(origin);
         if gesture.ends() {
             self.gesture_active.remove(&origin);
         } else {
@@ -3947,6 +3955,10 @@ impl Router {
         self.multifinger.remove(&origin);
         if self.pending_contacts.origin == Some(origin) {
             self.pending_contacts.clear();
+        }
+        self.pending_gesture.clear_origin(origin);
+        if let Some(peer) = self.peers.get_mut(&origin) {
+            peer.contacts_seen = false;
         }
         if self.contacts_received.is_some_and(|(peer, _)| peer == origin) {
             self.cancel_received_contacts();

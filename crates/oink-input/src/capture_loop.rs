@@ -61,6 +61,13 @@ pub trait CaptureLoop: Send {
     fn mouse_disabled(&self) -> bool {
         false
     }
+    /// True when the active remote mouse target accepts raw multi-finger
+    /// touchpad contacts (Windows Precision Touchpad injection), so macOS
+    /// synthetic Three-Finger Drag button/drag events should be suppressed
+    /// during 3+ finger touches.
+    fn remote_accepts_touchpad_contacts(&self) -> bool {
+        false
+    }
     fn keyboard_disabled(&self) -> bool {
         false
     }
@@ -228,6 +235,16 @@ pub(crate) fn keyboard_key_blocked(code: Option<crate::KeyCode>) -> bool {
         slot.borrow()
             .as_ref()
             .is_some_and(|owner| owner.keyboard_key_blocked(code))
+    })
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn remote_accepts_touchpad_contacts() -> bool {
+    OWNER.with(|slot| {
+        slot.try_borrow()
+            .ok()
+            .and_then(|owner| owner.as_ref().map(|o| o.remote_accepts_touchpad_contacts()))
+            .unwrap_or(false)
     })
 }
 

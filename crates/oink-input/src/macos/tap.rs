@@ -166,6 +166,8 @@ thread_local! {
     static PRESSED: RefCell<HashSet<KeyCode>> = RefCell::new(HashSet::new());
     /// 截获到的仍按着的鼠标按钮（tap 恢复后核对时补发抬起）。
     static BUTTONS: RefCell<HashSet<MouseButton>> = RefCell::new(HashSet::new());
+    /// Remote 模式下发往 Windows 精确式触摸板时，正在抑制 macOS「三指拖移」合成的左键拖拽。
+    static THREE_FINGER_DRAG_SUPPRESSED: Cell<bool> = const { Cell::new(false) };
     /// 每个按着的键在按下时的处理结果；没见过按下的键的自动重复沿用它（见 `Translated::repeat_of`）。
     /// 键是 [`disp_key`]：kVK，或系统定义事件的 `AUX_DISP | 键类型`。
     static KEY_DISPOSITION: RefCell<HashMap<u16, Disposition>> = RefCell::new(HashMap::new());
@@ -1435,6 +1437,7 @@ fn withdraw_capture(s: &Shared, run_loop: &CFRunLoop, capture: InstalledCapture)
     button_evidence::boundary(crate::button_diagnostics::Layer::SessionTap, false);
     PRESSED.with(|keys| keys.borrow_mut().clear());
     BUTTONS.with(|buttons| buttons.borrow_mut().clear());
+    THREE_FINGER_DRAG_SUPPRESSED.with(|c| c.set(false));
     KEY_DISPOSITION.with(|keys| keys.borrow_mut().clear());
     s.physical_buttons.reset();
     s.ordinary_buttons
@@ -1861,6 +1864,7 @@ unsafe extern "C-unwind" fn callback(
     button_evidence::observe(crate::button_diagnostics::Layer::SessionTap, ty, ev);
 
     if ty == CGEventType::TapDisabledByTimeout || ty == CGEventType::TapDisabledByUserInput {
+        THREE_FINGER_DRAG_SUPPRESSED.with(|c| c.set(false));
         s.ordinary_buttons
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -2033,6 +2037,48 @@ unsafe extern "C-unwind" fn callback(
             native_delta,
         );
         return pass;
+    }
+
+    // macOS Accessibility "Three-Finger Drag" synthesizes LeftMouseDown/Dragged/Up
+    // during 3-finger swipes. When forwarding raw multi-finger contacts to a
+    // Windows Precision Touchpad receiver, suppress that synthetic drag so
+    // 3-finger swipes do not also left-click-drag on Windows. Mac-to-Mac targets,
+    // physical mice, and 1/2-finger trackpad clicks/drags remain untouched.
+    if physical
+        && matches!(
+            ty,
+            CGEventType::LeftMouseDown | CGEventType::LeftMouseDragged | CGEventType::LeftMouseUp
+        )
+    {
+        let source = pointer_source(ev);
+        let suppress = match ty {
+            CGEventType::LeftMouseDown => {
+                if source == SourceKind::Touchpad
+                    && s.remote.load(Ordering::Acquire)
+                    && super::contacts::three_finger_drag_enabled()
+                    && super::contacts::active_touch_count() >= 3
+                    && crate::capture_loop::remote_accepts_touchpad_contacts()
+                    && !BUTTONS.with(|b| b.borrow().contains(&MouseButton::Left))
+                {
+                    THREE_FINGER_DRAG_SUPPRESSED.with(|c| c.set(true));
+                    true
+                } else {
+                    THREE_FINGER_DRAG_SUPPRESSED.with(|c| c.set(false));
+                    false
+                }
+            }
+            CGEventType::LeftMouseDragged => {
+                source != SourceKind::Mouse && THREE_FINGER_DRAG_SUPPRESSED.with(Cell::get)
+            }
+            CGEventType::LeftMouseUp => {
+                source != SourceKind::Mouse && THREE_FINGER_DRAG_SUPPRESSED.with(|c| c.replace(false))
+            }
+            _ => false,
+        };
+        if suppress {
+            drain_contacts(s);
+            return std::ptr::null_mut();
+        }
     }
 
     if is_motion(ty)

@@ -78,6 +78,11 @@ impl Assembler {
         self.surface
     }
 
+    /// True while any finger is down or a hybrid frame is mid-assembly.
+    pub fn touching(&self) -> bool {
+        self.touching || self.open
+    }
+
     /// Feed one decoded report. Returns a sample when a frame is complete, or
     /// when every finger has lifted.
     pub fn push(&mut self, report: &Report, time_us: u64) -> Option<Sample> {
@@ -234,6 +239,42 @@ pub fn device_id(handle: isize) -> u32 {
     if id == 0 { 1 } else { id }
 }
 
+/// Tracks remote-entry idle attestation for Precision Touchpad sources so the
+/// router's `AwaitLift` gate does not drop the entire first gesture after
+/// entering Remote with an idle touchpad.
+#[derive(Debug, Default)]
+pub struct EntryAttestation {
+    remote_active: bool,
+    seed_lift: bool,
+}
+
+impl EntryAttestation {
+    pub fn on_mode_change(&mut self, remote: bool, any_touching: bool) {
+        self.remote_active = remote;
+        self.seed_lift = remote && !any_touching;
+    }
+
+    pub fn sync_remote(&mut self, remote: bool, any_touching: bool) {
+        if self.remote_active != remote {
+            self.on_mode_change(remote, any_touching);
+        }
+    }
+
+    /// Returns a synthetic empty lift attestation to emit immediately before
+    /// `sample` when entering Remote while idle and receiving the first touch.
+    pub fn attest_before(&mut self, sample: Sample) -> Option<Sample> {
+        if !self.remote_active || !self.seed_lift {
+            return None;
+        }
+        self.seed_lift = false;
+        (sample.len > 0).then_some(Sample {
+            len: 0,
+            contacts: [Contact::default(); MAX_CONTACTS],
+            ..sample
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -330,5 +371,41 @@ mod tests {
         assert_eq!(map_axis(0, axis, 10_160), Some(0));
         assert_eq!(map_axis(4095, axis, 10_160), Some(10_160));
         assert_eq!(map_axis(2048, axis, 10_160), Some(5_081));
+    }
+
+    #[test]
+    fn assembler_touching_and_entry_attestation_arm_idle_entry_only() {
+        let surface = Surface {
+            width: 10_160,
+            height: 6_985,
+        };
+        let mut assembler = Assembler::new(3, surface);
+        assert!(!assembler.touching());
+        let mut att = EntryAttestation::default();
+
+        // Entering Remote while idle arms one synthetic lift before the first fresh touch.
+        att.on_mode_change(true, assembler.touching());
+        let first = assembler
+            .push(&report(2, 1, &[finger(0, 100, 200), finger(1, 300, 400)]), 5_000)
+            .unwrap();
+        assert!(assembler.touching());
+        let lift = att.attest_before(first).expect("idle entry attests lift");
+        assert_eq!(lift.len, 0);
+        assert_eq!(lift.device, first.device);
+        assert_eq!(lift.time_us, first.time_us);
+        assert_eq!(lift.surface, first.surface);
+        assert!(att.attest_before(first).is_none(), "attestation fires at most once");
+
+        // Entering Remote while already touching must NOT attest idle.
+        att.on_mode_change(false, assembler.touching());
+        att.on_mode_change(true, assembler.touching());
+        assert!(att.attest_before(first).is_none());
+
+        // Lifting clears touching(); subsequent Remote entry attests idle again.
+        let lifted = assembler.push(&report(0, 2, &[]), 10_000).unwrap();
+        assert_eq!(lifted.len, 0);
+        assert!(!assembler.touching());
+        att.on_mode_change(true, assembler.touching());
+        assert!(att.attest_before(first).is_some());
     }
 }

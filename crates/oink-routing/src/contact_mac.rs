@@ -22,8 +22,10 @@ const TWO_FINGER_SETTLE_US: u64 = 24_000;
 /// swipe when the 3rd finger lands slightly late.
 const SCROLL_PROMOTE_MAX_US: u64 = 140_000;
 const SCROLL_PROMOTE_MAX_PX: f64 = 45.0;
-/// Two-finger pinch ratio and rotation thresholds.
+/// Two-finger pinch distance/ratio and rotation thresholds (himetric / degrees).
+const START_PINCH_DIST: f64 = 100.0;
 const PINCH_RATIO: f64 = 0.045;
+const START_ROTATE_ARC: f64 = 140.0;
 const ROTATE_DEG: f64 = 8.0;
 /// Four-finger pinch/spread thresholds for Launchpad / Show Desktop.
 const FOUR_PINCH_RATIO: f64 = 0.09;
@@ -33,8 +35,19 @@ const FOUR_PINCH_SPAN: f64 = 0.45;
 const SWIPE_SPAN: f64 = 0.28;
 /// Maximum realistic Dock swipe exit velocity (progress units / second).
 const MAX_SWIPE_VELOCITY: f64 = 8.0;
-/// Pause duration before lift that zeros swipe/scroll release velocity.
+/// Apple MultitouchHID asymmetric velocity filter & fluid completion constants.
+const DECAY_BASIS_SEC: f64 = 0.008_000_000_38;
+const FILTER_AGE_SEC: f64 = 0.4;
+const FILTER_RISING_OLD: f64 = 0.800_000_011_9;
+const FILTER_FALLING: f64 = 0.850_000_023_8;
+const FLUID_INERTIA_SEC: f64 = 0.5;
+const FLUID_COMPLETE: f64 = 0.5;
+const FLUID_PEAK_KEEP: f64 = 0.800_000_011_9;
+/// Pause duration before lift that zeros scroll release velocity.
 const PAUSE_ZERO_US: u64 = 75_000;
+/// Pause duration before lift that zeros swipe release velocity (Apple uses 100 ms;
+/// momentum_alpha already decays continuously across shorter stationary tails).
+const SWIPE_PAUSE_ZERO_US: u64 = 120_000;
 /// Inertial momentum parameters (120 Hz, smooth macOS-like exponential decay).
 const MOMENTUM_STEP_US: u64 = 8_333;
 const MOMENTUM_TAU_SEC: f64 = 0.24;
@@ -93,7 +106,10 @@ pub struct Session {
     scroll_vx: f64,
     scroll_vy: f64,
     progress: f64,
+    swipe_peak: f64,
     swipe_vel: f64,
+    swipe_pending: f64,
+    swipe_start_us: u64,
     axis: Option<SwipeAxis>,
     scroll_open: bool,
     gesture_open: bool,
@@ -214,7 +230,10 @@ impl Session {
         self.scroll_vx = 0.0;
         self.scroll_vy = 0.0;
         self.progress = 0.0;
+        self.swipe_peak = 0.0;
         self.swipe_vel = 0.0;
+        self.swipe_pending = 0.0;
+        self.swipe_start_us = time_us;
         self.axis = None;
     }
 
@@ -255,6 +274,28 @@ impl Session {
 
         match self.mode {
             Mode::Scroll if points.len() == 2 => {
+                // Rescue a slightly slanted early pinch that initially crossed
+                // the scroll threshold before finger separation grew dominant.
+                let early = frame.time_us.saturating_sub(self.scroll_started_us) <= SCROLL_PROMOTE_MAX_US
+                    && self.scroll_total_px <= SCROLL_PROMOTE_MAX_PX;
+                if early && self.start_span > 100.0 {
+                    let total_travel =
+                        (centroid.0 - self.start_centroid.0).hypot(centroid.1 - self.start_centroid.1);
+                    let pinch_dist = (span - self.start_span).abs();
+                    let pinch_ratio = pinch_dist / self.start_span;
+                    if pinch_dist >= 220.0 && pinch_ratio >= 0.075 && pinch_dist >= total_travel * 1.15 {
+                        self.close_scroll(true, false, frame.time_us, now_us, out);
+                        self.mode = Mode::Magnify;
+                        self.gesture_open = true;
+                        self.last_motion_us = frame.time_us;
+                        out.push(Action::Gesture(Gesture::Magnify {
+                            phase: GesturePhase::Began,
+                            amount: span / self.start_span - 1.0,
+                        }));
+                        self.update_last(points.len(), centroid, span, angle, radius, frame.time_us);
+                        return;
+                    }
+                }
                 let raw_dx = centroid.0 - self.last_centroid.0;
                 let raw_dy = centroid.1 - self.last_centroid.1;
                 let (dx, dy) = scroll_pixels(raw_dx, raw_dy, dt);
@@ -316,24 +357,37 @@ impl Session {
                     SwipeAxis::Pinch => pinch_progress(self.start_radius, radius),
                     _ => swipe_progress(axis, self.start_centroid, centroid, frame),
                 };
-                if (progress - self.progress).abs() > 1e-5 {
+                if self.swipe_peak * progress < 0.0 || progress.abs() > self.swipe_peak.abs() {
+                    self.swipe_peak = progress;
+                }
+                let delta = progress - self.progress;
+                if delta.abs() > 1e-5 {
                     self.last_motion_us = frame.time_us;
                 }
+                self.swipe_pending += delta;
                 if dt > 0.0005 && dt < 0.25 {
-                    let inst = (progress - self.progress) / dt;
-                    self.swipe_vel = if self.swipe_vel == 0.0 {
-                        inst
+                    let inst = (self.swipe_pending / dt).clamp(-MAX_SWIPE_VELOCITY, MAX_SWIPE_VELOCITY);
+                    self.swipe_pending = 0.0;
+                    let age = frame.time_us.saturating_sub(self.swipe_start_us) as f64 / 1_000_000.0;
+                    let a = momentum_alpha(dt, age, inst.abs() > self.swipe_vel.abs());
+                    let next = a * self.swipe_vel + (1.0 - a) * inst;
+                    // Do not let a tiny opposite-sign lift-off jitter flip an established swipe velocity.
+                    self.swipe_vel = if self.swipe_vel != 0.0 && next * self.swipe_vel < 0.0 && delta.abs() < 0.02 {
+                        0.0
                     } else {
-                        self.swipe_vel * 0.45 + inst * 0.55
+                        next
                     };
                 }
                 self.progress = progress;
-                out.push(Action::Gesture(Gesture::DockSwipe {
-                    axis,
-                    phase: GesturePhase::Changed,
-                    progress,
-                    velocity: 0.0,
-                }));
+                // Match Apple MultitouchHID: omit stationary duplicate Changed frames.
+                if delta.abs() > 1e-5 {
+                    out.push(Action::Gesture(Gesture::DockSwipe {
+                        axis,
+                        phase: GesturePhase::Changed,
+                        progress,
+                        velocity: 0.0,
+                    }));
+                }
             }
             _ => {
                 // Fingers dropped below the active gesture's count (e.g., 3 -> 2 -> 1 during lift).
@@ -366,9 +420,12 @@ impl Session {
         let start = self.start_centroid;
         let moved = (centroid.0 - start.0).hypot(centroid.1 - start.1);
         let start_span = self.start_span.max(1.0);
-        let pinch = (span / start_span - 1.0).abs();
+        let pinch_dist = (span - self.start_span).abs();
+        let pinch = pinch_dist / start_span;
         let turned = wrap_deg(angle - self.start_angle).abs();
+        let arc = turned.to_radians() * start_span / 2.0;
         let elapsed_us = frame.time_us.saturating_sub(self.pending_since_us);
+        let elapsed_s = elapsed_us as f64 / 1_000_000.0;
         let dt = frame.time_us.saturating_sub(self.last_frame_us) as f64 / 1_000_000.0;
 
         if points.len() >= 3 {
@@ -382,7 +439,14 @@ impl Session {
                     self.axis = Some(SwipeAxis::Pinch);
                     self.gesture_open = true;
                     self.progress = progress;
-                    self.swipe_vel = 0.0;
+                    self.swipe_peak = progress;
+                    self.swipe_pending = 0.0;
+                    self.swipe_start_us = self.pending_since_us;
+                    self.swipe_vel = if elapsed_s > 0.0005 && elapsed_s < 0.25 {
+                        (progress / elapsed_s).clamp(-MAX_SWIPE_VELOCITY, MAX_SWIPE_VELOCITY)
+                    } else {
+                        0.0
+                    };
                     self.last_motion_us = frame.time_us;
                     out.push(Action::Gesture(Gesture::DockSwipe {
                         axis: SwipeAxis::Pinch,
@@ -407,7 +471,14 @@ impl Session {
             self.axis = Some(axis);
             self.gesture_open = true;
             self.progress = swipe_progress(axis, start, centroid, frame);
-            self.swipe_vel = 0.0;
+            self.swipe_peak = self.progress;
+            self.swipe_pending = 0.0;
+            self.swipe_start_us = self.pending_since_us;
+            self.swipe_vel = if elapsed_s > 0.0005 && elapsed_s < 0.25 {
+                (self.progress / elapsed_s).clamp(-MAX_SWIPE_VELOCITY, MAX_SWIPE_VELOCITY)
+            } else {
+                0.0
+            };
             self.last_motion_us = frame.time_us;
             out.push(Action::Gesture(Gesture::DockSwipe {
                 axis,
@@ -418,11 +489,19 @@ impl Session {
         } else if points.len() == 2 {
             // Let staggered 3rd/4th fingers land before committing a 2-finger gesture,
             // unless the user already moved briskly past the fast threshold.
-            if elapsed_us < TWO_FINGER_SETTLE_US && moved < FAST_MOVE_SCROLL && pinch < PINCH_RATIO * 1.5 {
+            if elapsed_us < TWO_FINGER_SETTLE_US
+                && moved < FAST_MOVE_SCROLL
+                && pinch_dist < FAST_MOVE_SCROLL
+                && pinch < PINCH_RATIO * 1.5
+            {
                 self.update_last(points.len(), centroid, span, angle, radius, frame.time_us);
                 return;
             }
-            if pinch >= PINCH_RATIO && pinch * start_span >= moved * 0.85 {
+            // Compare travel, pinch_dist, and arc in the same physical unit (himetric)
+            // so a thumb-anchored pinch at 30-45 mm span is not stolen by Mode::Scroll.
+            let pinch_ready = pinch_dist >= START_PINCH_DIST || (pinch >= PINCH_RATIO && pinch_dist >= 55.0);
+            let rotate_ready = arc >= START_ROTATE_ARC || (turned >= ROTATE_DEG && arc >= 55.0);
+            if pinch_ready && pinch_dist >= moved.max(arc) && self.start_span > 1.0 {
                 self.mode = Mode::Magnify;
                 self.gesture_open = true;
                 self.last_motion_us = frame.time_us;
@@ -430,7 +509,7 @@ impl Session {
                     phase: GesturePhase::Began,
                     amount: span / start_span - 1.0,
                 }));
-            } else if turned >= ROTATE_DEG && moved < START_MOVE_SCROLL * 2.5 {
+            } else if rotate_ready && arc > moved && arc > pinch_dist {
                 self.mode = Mode::Rotate;
                 self.gesture_open = true;
                 self.last_motion_us = frame.time_us;
@@ -438,7 +517,10 @@ impl Session {
                     phase: GesturePhase::Began,
                     degrees: wrap_deg(angle - self.start_angle),
                 }));
-            } else if moved >= START_MOVE_SCROLL {
+            } else if moved >= START_MOVE_SCROLL
+                && ((moved > pinch_dist * 1.15 && moved > arc * 1.15)
+                    || (elapsed_us >= TWO_FINGER_SETTLE_US * 3 && moved >= pinch_dist && moved >= arc))
+            {
                 self.mode = Mode::Scroll;
                 self.scroll_open = true;
                 self.scroll_started_us = frame.time_us;
@@ -538,31 +620,61 @@ impl Session {
         self.close_scroll(cancel, !cancel, time_us, now_us, out);
         if self.gesture_open {
             self.gesture_open = false;
-            let phase = if cancel {
-                GesturePhase::Cancelled
-            } else {
-                GesturePhase::Ended
-            };
-            let paused = time_us.saturating_sub(self.last_motion_us) > PAUSE_ZERO_US;
-            let velocity = if cancel || paused {
-                0.0
-            } else {
-                self.swipe_vel.clamp(-MAX_SWIPE_VELOCITY, MAX_SWIPE_VELOCITY)
-            };
             let gesture = match self.mode {
-                Mode::Magnify => Gesture::Magnify { phase, amount: 0.0 },
-                Mode::Rotate => Gesture::Rotate { phase, degrees: 0.0 },
-                _ => Gesture::DockSwipe {
-                    axis: self.axis.unwrap_or(SwipeAxis::Horizontal),
-                    phase,
-                    progress: self.progress,
-                    velocity,
+                Mode::Magnify => Gesture::Magnify {
+                    phase: if cancel {
+                        GesturePhase::Cancelled
+                    } else {
+                        GesturePhase::Ended
+                    },
+                    amount: 0.0,
                 },
+                Mode::Rotate => Gesture::Rotate {
+                    phase: if cancel {
+                        GesturePhase::Cancelled
+                    } else {
+                        GesturePhase::Ended
+                    },
+                    degrees: 0.0,
+                },
+                _ => {
+                    let tail_dt = time_us.saturating_sub(self.last_frame_us) as f64 / 1_000_000.0;
+                    let mut vel = self.swipe_vel;
+                    if tail_dt > 0.0005 && tail_dt < 0.25 {
+                        let age = time_us.saturating_sub(self.swipe_start_us) as f64 / 1_000_000.0;
+                        vel *= momentum_alpha(tail_dt, age, false);
+                    }
+                    let paused = time_us.saturating_sub(self.last_motion_us) > SWIPE_PAUSE_ZERO_US;
+                    let velocity = if cancel || paused {
+                        0.0
+                    } else {
+                        vel.clamp(-MAX_SWIPE_VELOCITY, MAX_SWIPE_VELOCITY)
+                    };
+                    // Apple `hasSufficientFluidMomentum`: Dock commits only when
+                    // predicted progress stays on-side, passes 0.5, and retains >= 80% of peak.
+                    let predicted = self.progress + FLUID_INERTIA_SEC * velocity;
+                    let completes = !cancel
+                        && self.progress * predicted > 0.0
+                        && predicted.abs() > FLUID_COMPLETE
+                        && predicted.abs() >= FLUID_PEAK_KEEP * self.swipe_peak.abs();
+                    Gesture::DockSwipe {
+                        axis: self.axis.unwrap_or(SwipeAxis::Horizontal),
+                        phase: if completes {
+                            GesturePhase::Ended
+                        } else {
+                            GesturePhase::Cancelled
+                        },
+                        progress: self.progress,
+                        velocity,
+                    }
+                }
             };
             out.push(Action::Gesture(gesture));
         }
         self.progress = 0.0;
+        self.swipe_peak = 0.0;
         self.swipe_vel = 0.0;
+        self.swipe_pending = 0.0;
         self.axis = None;
     }
 
@@ -634,20 +746,40 @@ fn mean_radius(points: &[Contact], c: (f64, f64)) -> f64 {
         / points.len() as f64
 }
 
-fn span(points: &[Contact]) -> f64 {
+/// Apple `MTChordIntegrating::momentumFilterAlpha`: asymmetric exponential
+/// smoothing factor kept across a report of duration `dt` seconds at chord `age`.
+fn momentum_alpha(dt: f64, age: f64, rising: bool) -> f64 {
+    let k = dt / DECAY_BASIS_SEC;
+    if rising {
+        let r = (age / FILTER_AGE_SEC).clamp(0.0, 1.0);
+        let young = (-2.0 * k).exp2();
+        young + (FILTER_RISING_OLD.powf(k) - young) * r
+    } else {
+        FILTER_FALLING.powf(k)
+    }
+}
+
+fn ordered_pair(points: &[Contact]) -> Option<(Contact, Contact)> {
     if points.len() < 2 {
-        return 0.0;
+        return None;
     }
     let (a, b) = (points[0], points[1]);
+    Some(if a.id <= b.id { (a, b) } else { (b, a) })
+}
+
+fn span(points: &[Contact]) -> f64 {
+    let Some((a, b)) = ordered_pair(points) else {
+        return 0.0;
+    };
     (f64::from(a.x) - f64::from(b.x)).hypot(f64::from(a.y) - f64::from(b.y))
 }
 
 fn angle(points: &[Contact]) -> f64 {
-    if points.len() < 2 {
+    let Some((a, b)) = ordered_pair(points) else {
         return 0.0;
-    }
-    let dx = f64::from(points[1].x) - f64::from(points[0].x);
-    let dy = f64::from(points[1].y) - f64::from(points[0].y);
+    };
+    let dx = f64::from(b.x) - f64::from(a.x);
+    let dy = f64::from(b.y) - f64::from(a.y);
     // Surface Y grows downward; negate so a positive delta is counter-clockwise.
     (-dy).atan2(dx).to_degrees()
 }
@@ -883,6 +1015,137 @@ mod tests {
                 progress,
                 ..
             })) if *progress < 0.0
+        ));
+    }
+
+    #[test]
+    fn thumb_anchored_two_finger_pinch_at_wide_span_commits_magnify_not_scroll() {
+        let mut session = Session::default();
+        let mut out = Vec::new();
+        // Thumb anchored at x=2000, index 35 mm away at x=5500.
+        // Index moves outward by 1.2 mm (120 himetric): centroid moves 0.6 mm (60 >= 55),
+        // pinch ratio is only 0.034 (< 0.045), yet pinch_dist (120) is 2x travel (60).
+        let p0 = [(1, 2000, 3000), (2, 5500, 3000)];
+        let p1 = [(1, 2000, 3000), (2, 5560, 3000)];
+        let p2 = [(1, 2000, 3000), (2, 5620, 3000)];
+        let p3 = [(1, 2000, 3000), (2, 5900, 3000)];
+        session.apply(&begin(&p0, 0), 0, &mut out);
+        session.apply(&moved(&p0, &p1, 0, 16_000), 16_000, &mut out);
+        session.apply(&moved(&p1, &p2, 16_000, 32_000), 32_000, &mut out);
+        session.apply(&moved(&p2, &p3, 32_000, 48_000), 48_000, &mut out);
+        assert!(
+            out.iter().any(|a| matches!(
+                a,
+                Action::Gesture(Gesture::Magnify {
+                    phase: GesturePhase::Began,
+                    amount,
+                }) if *amount > 0.0
+            )),
+            "expected Magnify::Began, got {out:?}"
+        );
+        assert!(
+            !out.iter().any(|a| matches!(a, Action::Scroll { .. })),
+            "thumb-anchored pinch must not be stolen by Scroll: {out:?}"
+        );
+    }
+
+    #[test]
+    fn swipe_retains_exit_velocity_across_stationary_liftoff_plateau() {
+        let mut session = Session::default();
+        let mut out = Vec::new();
+        // Reproduces live Windows 5500.dseg: 3-finger horizontal swipe to ~-0.39 progress
+        // followed by 4 identical stationary frames over 24 ms before lift.
+        let mut prev = [(1, 3000, 3000), (2, 3800, 3000), (3, 4600, 3000)];
+        session.apply(&begin(&prev, 0), 0, &mut out);
+        let mut t = 0u64;
+        for step in 1..=10 {
+            let next = [
+                (1, 3000 + step * 110, 3000),
+                (2, 3800 + step * 110, 3000),
+                (3, 4600 + step * 110, 3000),
+            ];
+            session.apply(&moved(&prev, &next, t, t + 8_000), t + 8_000, &mut out);
+            prev = next;
+            t += 8_000;
+        }
+        out.clear();
+        for _ in 0..4 {
+            session.apply(&moved(&prev, &prev, t, t + 6_000), t + 6_000, &mut out);
+            t += 6_000;
+        }
+        assert!(out.is_empty(), "stationary frames should not emit duplicate Changed");
+        session.apply(&moved(&prev, &[], t, t + 6_000), t + 6_000, &mut out);
+        match out.as_slice() {
+            [
+                Action::Gesture(Gesture::DockSwipe {
+                    axis: SwipeAxis::Horizontal,
+                    phase,
+                    progress,
+                    velocity,
+                }),
+            ] => {
+                assert_eq!(*phase, GesturePhase::Ended, "Dock swipe should commit, not bounce back");
+                assert!(*progress < -0.35 && *velocity < -1.0, "prog={progress} vel={velocity}");
+                assert!(
+                    (progress + 0.5 * velocity).abs() > 0.5,
+                    "predicted Dock progress must exceed 0.5"
+                );
+            }
+            other => panic!("expected Ended DockSwipe, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn swipe_liftoff_wobble_does_not_reverse_velocity_and_retreat_cancels() {
+        // 1) Swipe cleanly to +0.82, tiny 1-unit backward wobble at lift -> still Ended, velocity >= 0.
+        let mut session = Session::default();
+        let mut out = Vec::new();
+        let mut prev = [(1, 6000, 3000), (2, 6800, 3000), (3, 7600, 3000)];
+        session.apply(&begin(&prev, 0), 0, &mut out);
+        let mut t = 0u64;
+        for step in 1..=12 {
+            let next = [
+                (1, 6000 - step * 195, 3000),
+                (2, 6800 - step * 195, 3000),
+                (3, 7600 - step * 195, 3000),
+            ];
+            session.apply(&moved(&prev, &next, t, t + 10_000), t + 10_000, &mut out);
+            prev = next;
+            t += 10_000;
+        }
+        let wobble = [(1, prev[0].1 + 15, 3000), (2, prev[1].1 + 15, 3000), (3, prev[2].1 + 15, 3000)];
+        session.apply(&moved(&prev, &wobble, t, t + 8_000), t + 8_000, &mut out);
+        t += 8_000;
+        out.clear();
+        session.apply(&moved(&wobble, &[], t, t + 8_000), t + 8_000, &mut out);
+        assert!(matches!(
+            out.as_slice(),
+            [Action::Gesture(Gesture::DockSwipe {
+                axis: SwipeAxis::Horizontal,
+                phase: GesturePhase::Ended,
+                progress,
+                velocity,
+            })] if *progress > 0.7 && *velocity >= 0.0
+        ));
+
+        // 2) Swipe out and pull all the way back near origin -> Cancelled.
+        let mut session = Session::default();
+        out.clear();
+        let start = [(1, 4000, 3000), (2, 4800, 3000), (3, 5600, 3000)];
+        let mid = [(1, 3000, 3000), (2, 3800, 3000), (3, 4600, 3000)];
+        let back = [(1, 3960, 3000), (2, 4760, 3000), (3, 5560, 3000)];
+        session.apply(&begin(&start, 0), 0, &mut out);
+        session.apply(&moved(&start, &mid, 0, 20_000), 20_000, &mut out);
+        session.apply(&moved(&mid, &back, 20_000, 60_000), 60_000, &mut out);
+        out.clear();
+        session.apply(&moved(&back, &[], 60_000, 68_000), 68_000, &mut out);
+        assert!(matches!(
+            out.as_slice(),
+            [Action::Gesture(Gesture::DockSwipe {
+                axis: SwipeAxis::Horizontal,
+                phase: GesturePhase::Cancelled,
+                ..
+            })]
         ));
     }
 }

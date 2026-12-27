@@ -2696,6 +2696,9 @@ impl CaptureLoop for Driver {
     fn mouse_disabled(&self) -> bool {
         !self.paused && self.adapter.router().mouse_disabled()
     }
+    fn remote_accepts_touchpad_contacts(&self) -> bool {
+        !self.paused && self.adapter.router().remote_accepts_touchpad_contacts()
+    }
     fn keyboard_disabled(&self) -> bool {
         !self.paused && self.adapter.router().keyboard_disabled()
     }
