@@ -1012,6 +1012,11 @@ impl Injector {
         let (ix, rx) = split(rx + dx);
         let (iy, ry) = split(ry + dy);
         st.scroll_rem = (rx, ry);
+        // Sub-pixel Changed/Momentum frames stay buffered in scroll_rem until at
+        // least 1 px accumulates; phase boundaries always post cleanly.
+        if ix == 0 && iy == 0 && matches!(phase, ScrollPhase::Changed | ScrollPhase::Momentum) {
+            return Ok(());
+        }
         let cg_unit = match unit {
             ScrollUnit::Pixel => CGScrollEventUnit::Pixel,
             ScrollUnit::Line => CGScrollEventUnit::Line,

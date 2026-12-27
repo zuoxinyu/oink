@@ -284,7 +284,53 @@ impl Router {
             self.emit_mac_contact_actions(origin, actions);
         }
     }
-    fn receive_windows_contacts(&mut self, origin: DeviceId, frame: Frame) {
+    pub(super) fn mac_contacts_deadline(&self) -> Option<Micros> {
+        self.mac_contacts
+            .values()
+            .filter_map(crate::contact_mac::Session::next_deadline)
+            .min()
+    }
+    pub(super) fn mac_contacts_tick(&mut self, now: Micros) {
+        if self.mac_contacts.is_empty() {
+            return;
+        }
+        if self.holder != self.me() || self.claim != self.me() || self.paused {
+            self.cancel_mac_contacts(None);
+            return;
+        }
+        let origins: Vec<DeviceId> = self
+            .mac_contacts
+            .iter()
+            .filter_map(|(&origin, s)| s.next_deadline().is_some_and(|due| now >= due).then_some(origin))
+            .collect();
+        for origin in origins {
+            let mut actions = Vec::new();
+            let idle = if let Some(session) = self.mac_contacts.get_mut(&origin) {
+                session.tick(now, &mut actions);
+                !session.active()
+            } else {
+                false
+            };
+            if idle {
+                self.mac_contacts.remove(&origin);
+            }
+            self.emit_mac_contact_actions(origin, actions);
+        }
+    }
+    pub(super) fn stop_mac_contact_momentum(&mut self, origin: DeviceId) {
+        let mut actions = Vec::new();
+        let idle = if let Some(session) = self.mac_contacts.get_mut(&origin) {
+            session.stop_momentum(&mut actions);
+            !session.active()
+        } else {
+            return;
+        };
+        if idle {
+            self.mac_contacts.remove(&origin);
+        }
+        self.emit_mac_contact_actions(origin, actions);
+    }
+    fn receive_windows_contacts(&mut self, origin: DeviceId, frame: Frame, now: Micros) {
         if self.holder != self.me() || self.claim != self.me() {
             if frame.phase.ends() {
                 self.cancel_mac_contacts(Some(origin));
@@ -293,7 +339,7 @@ impl Router {
         }
         let session = self.mac_contacts.entry(origin).or_default();
         let mut actions = Vec::new();
-        session.apply(&frame, &mut actions);
+        session.apply(&frame, now, &mut actions);
         let idle = !session.active();
         if idle {
             self.mac_contacts.remove(&origin);
@@ -317,9 +363,14 @@ impl Router {
             }
         }
     }
+    #[cfg(test)]
     pub(super) fn receive_contacts(&mut self, origin: DeviceId, frame: Frame) {
+        let now = frame.time_us;
+        self.receive_contacts_at(origin, frame, now);
+    }
+    pub(super) fn receive_contacts_at(&mut self, origin: DeviceId, frame: Frame, now: Micros) {
         if self.windows_contacts_on_mac(origin) {
-            self.receive_windows_contacts(origin, frame);
+            self.receive_windows_contacts(origin, frame, now);
             return;
         }
         // No forwarding: focus handoff cancels the old target locally and at source.
@@ -2373,13 +2424,16 @@ mod tests {
         r.set_touchpad_contacts(None);
         r.test_connect(origin, 0);
         r.set_peer_os(origin, Os::Windows, 0);
+        r.focus_scope = Some(r.new_focus_scope());
         r.holder = r.me();
         r.claim = r.me();
-        r.receive_contacts(origin, Frame::between(None, &sample(0, 2, 1000)));
         r.out.clear();
-        r.receive_contacts(
+        r.receive_contacts_at(origin, Frame::between(None, &sample(0, 2, 1000)), 100_000);
+        r.out.clear();
+        r.receive_contacts_at(
             origin,
             Frame::between(Some(&sample(0, 2, 1000)), &sample(8000, 2, 1400)),
+            108_000,
         );
         assert!(r.out.iter().any(|o| matches!(
             o,
@@ -2388,20 +2442,62 @@ mod tests {
                 ..
             })
         )));
+        assert!(r.out.iter().any(|o| matches!(
+            o,
+            Output::Inject(InjectEvent::Scroll {
+                phase: ScrollPhase::Changed,
+                dx,
+                ..
+            }) if *dx > 0.0
+        )));
         assert!(
             !r.out
                 .iter()
                 .any(|o| matches!(o, Output::Inject(InjectEvent::TouchpadContacts(_))))
         );
         r.out.clear();
-        r.receive_contacts(
+        r.receive_contacts_at(
             origin,
             Frame::between(Some(&sample(8000, 2, 1400)), &sample(16000, 0, 0)),
+            116_000,
         );
         assert!(r.out.iter().any(|o| matches!(
             o,
             Output::Inject(InjectEvent::Scroll {
                 phase: ScrollPhase::Ended,
+                ..
+            })
+        )));
+        // Momentum deadline is scheduled on receiver clock and ticks smoothly.
+        let due = r.next_deadline().expect("momentum deadline");
+        assert!(due > 116_000 && due < 130_000);
+        r.out.clear();
+        r.tick(due);
+        assert!(r.out.iter().any(|o| matches!(
+            o,
+            Output::Inject(InjectEvent::Scroll {
+                phase: ScrollPhase::MomentumBegan,
+                dx,
+                ..
+            }) if *dx > 0.0
+        )));
+        // Pointer motion from the same Windows source stops momentum cleanly.
+        r.out.clear();
+        r.on_input(
+            origin,
+            origin,
+            0,
+            InputMsg::PointerMotion {
+                seq: 1,
+                dx: 1.0,
+                dy: 0.0,
+            },
+            due + 2_000,
+        );
+        assert!(r.out.iter().any(|o| matches!(
+            o,
+            Output::Inject(InjectEvent::Scroll {
+                phase: ScrollPhase::MomentumEnded,
                 ..
             })
         )));

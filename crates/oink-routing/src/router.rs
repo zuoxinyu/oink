@@ -1720,6 +1720,9 @@ impl Router {
         if !self.text_slices.is_empty() {
             take(self.text_next);
         }
+        if let Some(t) = self.mac_contacts_deadline() {
+            take(t);
+        }
         d
     }
 
@@ -2002,6 +2005,7 @@ impl Router {
 
         self.caps_tick(now);
         self.trail_tick(now);
+        self.mac_contacts_tick(now);
     }
 
     fn emergency_hold_us(&self) -> Micros {
@@ -3119,7 +3123,7 @@ impl Router {
                     self.remote_volume_origins.insert(origin, (action, context));
                 }
             }
-            InputMsg::TouchpadContacts(frame) => self.receive_contacts(origin, frame),
+            InputMsg::TouchpadContacts(frame) => self.receive_contacts_at(origin, frame, now),
             InputMsg::Forwarded { origin, hops, msg } => {
                 if hops == 0
                     || hops > self.cfg.settings.max_forward_hops
@@ -3146,6 +3150,9 @@ impl Router {
                 if self.holder == me && self.claim != me {
                     tracing::debug!(?origin, "island: ignoring remote pointer motion");
                 } else if self.holder == me {
+                    if dx != 0.0 || dy != 0.0 {
+                        self.stop_mac_contact_momentum(origin);
+                    }
                     self.pointer_sources.insert(origin);
                     let k = self.pointer_unit_scale();
                     let _ = seq;
@@ -3190,6 +3197,9 @@ impl Router {
                     // 移交——否则迟到的位移（链路停顿后一起到达）会让岛在同一个 epoch 上再移交一次，焦点分叉。
                     tracing::debug!(?origin, "island: ignoring remote motion");
                 } else if self.holder == me {
+                    if dx != 0.0 || dy != 0.0 {
+                        self.stop_mac_contact_momentum(origin);
+                    }
                     self.remote_motion(origin, dx, dy, now);
                 } else {
                     self.forward(origin, hops, msg);
@@ -3205,6 +3215,9 @@ impl Router {
             }
             InputMsg::Button { button, pressed } => {
                 tracing::debug!(?origin, ?button, pressed, hops, holder = ?self.holder, "button trace: received network button");
+                if pressed {
+                    self.stop_mac_contact_momentum(origin);
+                }
                 self.remote_press(from, origin, hops, HeldItem::Button(button), pressed, msg);
             }
             InputMsg::Scroll {
