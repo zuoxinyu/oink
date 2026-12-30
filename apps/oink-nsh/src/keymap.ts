@@ -1,3 +1,5 @@
+import { isMac } from "./platform";
+
 const hid = (usage: number) => (7 << 16) | usage;
 const usage: Record<string, number> = {
   control: hid(224), ctrl: hid(224), shift: hid(225), option: hid(226), alt: hid(226),
@@ -25,8 +27,29 @@ export interface InputTransform {
 
 const keyCode = (key: string) => usage[key] ?? Number(key.replace(/^hid:/, ""));
 
-/** Windows-host tables from original `feelMap` / `presetMap`. */
+function hostSources() {
+  return isMac ? ["control", "option", "command", "shift", "caps"] : ["ctrl", "win", "alt", "shift", "caps"];
+}
+
+/** Host-aware tables from original `feelMap` / `presetMap`. */
 export function feelMap(target: KeyTarget, feel: Exclude<KeyPreset, "custom">): Record<string, string> {
+  if (isMac) {
+    if (feel !== "android" && target === "windows") {
+      return feel === "mac"
+        ? { control: "win", option: "alt", command: "ctrl", shift: "shift", caps: "caps" }
+        : { control: "ctrl", option: "win", command: "alt", shift: "shift", caps: "caps" };
+    }
+    if (target === "android" && feel === "android") {
+      return { control: "ctrl", option: "win", command: "alt", shift: "shift", caps: "caps" };
+    }
+    if (target === "android" && feel === "mac") {
+      return { control: "win", option: "alt", command: "ctrl", shift: "shift", caps: "caps" };
+    }
+    const keys = target === "macos"
+      ? { control: "control", option: "option", command: "command" }
+      : { control: "ctrl", option: "alt", command: "win" };
+    return { ...keys, shift: "shift", caps: "caps" };
+  }
   if (feel !== "android" && target === "macos") {
     return feel === "win"
       ? { ctrl: "command", win: "control", alt: "option", shift: "shift", caps: "caps" }
@@ -37,7 +60,7 @@ export function feelMap(target: KeyTarget, feel: Exclude<KeyPreset, "custom">): 
 }
 
 export function feelChoices(target: KeyTarget): KeyPreset[] {
-  const local: KeyPreset = "win";
+  const local: KeyPreset = isMac ? "mac" : "win";
   const dest: KeyPreset = target === "macos" ? "mac" : target === "windows" ? "win" : "android";
   return [...new Set<KeyPreset>([local, dest]), "custom"];
 }
@@ -47,14 +70,14 @@ export function readPreset(transform: InputTransform | null, target: KeyTarget):
   if (preset === "custom" || preset === "none") return "custom";
   if (preset === "mac_feel") return "mac";
   if (preset === "win_feel") return target === "android" ? "android" : "win";
-  return "win";
+  return isMac ? "mac" : "win";
 }
 
 export function readMap(transform: InputTransform | null, target: KeyTarget): Record<string, string> {
   const table = transform?.[target]?.keyboard.table ?? [];
   const names = target === "macos" ? ["control", "option", "command", "shift", "caps", "none"] : ["ctrl", "win", "alt", "shift", "caps", "none"];
   const name = (code: number) => names.find((item) => usage[item] === code) ?? `hid:${code}`;
-  const sources = ["ctrl", "win", "alt", "shift", "caps"];
+  const sources = hostSources();
   return Object.fromEntries(sources.map((source) => {
     const found = table.find((item) => item.from === usage[source]);
     return [source, found ? name(found.to) : source];

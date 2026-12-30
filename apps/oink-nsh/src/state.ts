@@ -1,4 +1,4 @@
-import { signal, Storage } from "nsh";
+import { platform, signal, Storage } from "nsh";
 import { Oink } from "oink-native";
 import { call, messageOf } from "./api";
 import { setLanguageChoice, tr } from "./i18n";
@@ -131,6 +131,7 @@ export const quality = signal<any>(null);
 export const audioQuality = signal<any>(null);
 export const diagnostics = signal<any>(null);
 export const permissions = signal<any[]>([]);
+export const fileProvider = signal<any>(null);
 export const routesMap = signal<Record<string, any>>({});
 export const onboarding = signal(false);
 export const onboardingReplay = signal(false);
@@ -138,7 +139,7 @@ export const wallpapers = signal<Record<string, string>>({});
 export const compactLayout = signal(true);
 export const hideSponsor = signal(false);
 export const motionMode = signal<MotionMode>("auto");
-export const keymapTarget = signal<KeyTarget>("macos");
+export const keymapTarget = signal<KeyTarget>(platform.os === "macos" ? "windows" : "macos");
 export const upgradeOpen = signal(false);
 export const addressDevice = signal<Card | null>(null);
 export const addressList = signal<string[]>([]);
@@ -591,7 +592,7 @@ async function refreshNow() {
   }
   const local = await call<any>("ui_preferences");
   applyPrefs(local);
-  const [nextInput, nextClip, nextAudio, nextLaunch, nextReport, nextDiag, nextUpdate, nextProfiles, group, near, pairs, blockedResp, perms, papers] = await Promise.all([
+  const [nextInput, nextClip, nextAudio, nextLaunch, nextReport, nextDiag, nextUpdate, nextProfiles, group, near, pairs, blockedResp, perms, papers, files] = await Promise.all([
     call<any>("input_settings").catch(() => null),
     call<any>("clipboard_settings").catch(() => null),
     call<any>("audio_status").catch(() => null),
@@ -606,6 +607,7 @@ async function refreshNow() {
     call<any>("blocked_devices").catch(() => ({ devices: [] })),
     call<any[]>("permissions").catch(() => []),
     call<Array<{ key: { device: string; display: string }; image: string }>>("wallpapers", { refresh: false }).catch(() => []),
+    call<any>("file_provider_status").catch(() => null),
   ]);
   if (nextInput) input.set(nextInput);
   if (nextClip) clipboard.set(nextClip);
@@ -623,6 +625,7 @@ async function refreshNow() {
   await refreshNetwork();
   blocked.set(blockedResp?.devices ?? blockedResp?.rows ?? []);
   permissions.set(Array.isArray(perms) ? perms : []);
+  fileProvider.set(files);
   wallpapers.set(Object.fromEntries((papers ?? []).map((item) => [`${item.key.device}:${item.key.display}`, item.image])));
   syncStatusNotices();
   status.set("");

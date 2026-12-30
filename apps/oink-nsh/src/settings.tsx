@@ -8,6 +8,8 @@ import { feelChoices, feelMap, readMap, readPreset, writePreset, writeWheel, typ
 import { menuPopupStyle } from "./menu";
 import { DUR, enterRise, popupAnimProps, trColors, trEase, useMotionEnabled } from "./motion";
 import { DialogFrame, PillButton } from "./pairing";
+import { PermissionList, SETTINGS_PERMS } from "./permission-ui";
+import { isMac } from "./platform";
 import { profileName, profileNameProblem } from "./present";
 import {
   audio, audioQuality, autoUnlock, cacheBytes, cards, clipboard, diagnostics, fail, hideSponsor, input, keymapTarget, launch, micPlugin,
@@ -19,7 +21,14 @@ import { toast } from "./toast";
 
 export interface SettingsSectionMeta {
   title: string;
-  entries: Array<{ label: string; desc?: string; keywords?: string[] }>;
+  only?: "mac" | "win";
+  entries: Array<{ label: string; desc?: string; keywords?: string[]; only?: "mac" | "win" }>;
+}
+
+function visibleOnThisOs(only?: "mac" | "win") {
+  if (only === "mac") return isMac;
+  if (only === "win") return !isMac;
+  return true;
 }
 
 export const SETTINGS_SECTIONS: SettingsSectionMeta[] = [
@@ -27,7 +36,8 @@ export const SETTINGS_SECTIONS: SettingsSectionMeta[] = [
     title: "通用",
     entries: [
       { label: "开机自动启动", desc: "登录系统后自动打开 Oink，在后台保持连接", keywords: ["startup", "login", "autostart"] },
-      { label: "在系统托盘展示", desc: "关掉窗口后，也能从任务栏右侧的托盘图标打开菜单和界面", keywords: ["tray", "statusbar"] },
+      { label: "在系统托盘展示", desc: "关掉窗口后，也能从任务栏右侧的托盘图标打开菜单和界面", keywords: ["tray", "statusbar", "菜单栏"] },
+      { label: "卸载 Oink", desc: "移除 Oink 及其数据、权限和系统组件", keywords: ["uninstall"], only: "mac" },
       { label: "通知级别", desc: "选择本机显示的通知详细程度", keywords: ["notification", "toast", "alert"] },
       { label: "其他设备活动时，保持屏幕常亮", desc: "在其他设备上操作时，本机不会因为闲置而熄屏、锁屏", keywords: ["wake", "sleep", "awake"] },
       { label: "自动解锁本机", desc: "本机锁定时，从其它设备移入指针，自动解锁本机", keywords: ["unlock", "password", "hello"] },
@@ -56,7 +66,7 @@ export const SETTINGS_SECTIONS: SettingsSectionMeta[] = [
     entries: [
       { label: "保存的布局", desc: "调整排列会自动保存到当前布局；切换布局会恢复它保存的排列", keywords: ["profile", "layout", "preset", "rename", "delete"] },
       { label: "允许修改本机系统屏幕排列", desc: "本机有多个屏幕时，在布局页进行的调整同步到系统屏幕排列", keywords: ["sync", "display", "monitor"] },
-      { label: "在系统中禁用隐藏的屏幕", desc: "隐藏屏幕会同时在系统设置中禁用它", keywords: ["disable", "hidden", "display"] },
+      { label: "在系统中禁用隐藏的屏幕", desc: "隐藏屏幕会同时在系统设置中禁用它", keywords: ["disable", "hidden", "display"], only: "win" },
       { label: "被控时指针速度增益", desc: "其他设备控制本机时，指针移动速度的倍率", keywords: ["gain", "speed", "sensitivity", "pointer"] },
       { label: "每屏远程指针速度", desc: "仅在其他设备控制这块屏幕时生效", keywords: ["gain", "screen", "display", "speed"] },
     ],
@@ -65,15 +75,15 @@ export const SETTINGS_SECTIONS: SettingsSectionMeta[] = [
     title: "键鼠",
     entries: [
       { label: "按键映射", desc: "用本机键盘控制其它设备时，修饰键怎么对应", keywords: ["keymap", "ctrl", "cmd", "alt", "caps", "option", "command"] },
-      { label: "指针离开时接管前台", desc: "指针离开本机时，接管前台应用", keywords: ["foreground", "focus"] },
-      { label: "转发程序注入的输入", desc: "关闭时，本机其它程序注入的输入不转发至被控设备", keywords: ["injected", "ahk", "macro"] },
-      { label: "Quicker 兼容模式", desc: "使本机被控制时 Quicker 能正常使用", keywords: ["quicker", "compat"] },
+      { label: "指针离开时接管前台", desc: "指针离开本机时，接管前台应用", keywords: ["foreground", "focus"], only: "win" },
+      { label: "转发程序注入的输入", desc: "关闭时，本机其它程序注入的输入不转发至被控设备", keywords: ["injected", "ahk", "macro"], only: "win" },
+      { label: "Quicker 兼容模式", desc: "使本机被控制时 Quicker 能正常使用", keywords: ["quicker", "compat"], only: "win" },
       { label: "指针事件频率上限", desc: "限制发给其他设备的指针移动事件频率", keywords: ["hz", "rate", "frequency", "125", "250", "500"] },
       { label: "鼠标滚轮反转", desc: "在使用本机鼠标时，反转滚轮滚动方向", keywords: ["wheel", "scroll", "reverse", "natural"] },
       { label: "按行转发滚轮事件", desc: "开启时，被控机一次滚动的行数与本机一致", keywords: ["wheel", "scroll", "lines"] },
-      { label: "注入原生触摸板事件", desc: "关闭后，手势改用快捷键映射，双指滚动改用鼠标滚轮", keywords: ["touchpad", "trackpad", "gesture"] },
-      { label: "注入原生多指手势", desc: "关闭后，缩放和多指手势改用快捷键映射", keywords: ["gesture", "multifinger", "pinch"] },
-      { label: "模拟 Mac 触摸板滚动", desc: "被 Mac 的触摸板操控时，还原其双指滚动手感", keywords: ["mac", "scroll", "trackpad"] },
+      { label: "注入原生触摸板事件", desc: "关闭后，手势改用快捷键映射，双指滚动改用鼠标滚轮", keywords: ["touchpad", "trackpad", "gesture"], only: "win" },
+      { label: "注入原生多指手势", desc: "关闭后，缩放和多指手势改用快捷键映射", keywords: ["gesture", "multifinger", "pinch"], only: "win" },
+      { label: "模拟 Mac 触摸板滚动", desc: "被 Mac 的触摸板操控时，还原其双指滚动手感", keywords: ["mac", "scroll", "trackpad"], only: "win" },
       { label: "快速画圈显示指针尾迹", desc: "找不到指针时，快速画圈晃动鼠标，指针会拖出尾迹", keywords: ["trail", "shake", "find"] },
     ],
   },
@@ -86,6 +96,7 @@ export const SETTINGS_SECTIONS: SettingsSectionMeta[] = [
       { label: "收到的文件", desc: "从其它设备粘贴或拖拽到本机的文件", keywords: ["files", "received", "folder"] },
       { label: "自动清理收到的文件", desc: "释放磁盘空间", keywords: ["cleanup", "delete", "7", "30"] },
       { label: "缓存文件", desc: "Oink 为传输临时保存的数据", keywords: ["cache", "clear", "proxy"] },
+      { label: "自动移除 .DS_Store", desc: "在向其它操作系统设备复制或拖拽文件夹时，移除其中的 .DS_Store", keywords: ["ds_store", "finder"], only: "mac" },
     ],
   },
   {
@@ -95,7 +106,7 @@ export const SETTINGS_SECTIONS: SettingsSectionMeta[] = [
       { label: "音频输出设备", desc: "音频转发到本机时，用哪个设备播放", keywords: ["speaker", "output", "device"] },
       { label: "转发同时保持本机播放", desc: "音频发送到其他设备时，本机扬声器/耳机保持播放", keywords: ["local", "playback", "monitor"] },
       { label: "回声消除", desc: "消除麦克风录制的本机播放的音频", keywords: ["echo", "aec", "microphone"] },
-      { label: "虚拟麦克风", desc: "VB-CABLE CABLE Output", keywords: ["virtual", "mic", "cable", "plugin"] },
+      { label: "虚拟麦克风", desc: "VB-CABLE CABLE Output", keywords: ["virtual", "mic", "cable", "plugin"], only: "win" },
       { label: "共享的麦克风", desc: "选择本机共享到其他设备的麦克风", keywords: ["mic", "input", "microphone"] },
     ],
   },
@@ -122,6 +133,18 @@ export const SETTINGS_SECTIONS: SettingsSectionMeta[] = [
     ],
   },
   {
+    title: "权限",
+    only: "mac",
+    entries: [
+      { label: "辅助功能", desc: "用于向本机注入键鼠事件", keywords: ["permission"] },
+      { label: "输入监控", desc: "用于控制其它设备", keywords: ["permission"] },
+      { label: "本地网络", desc: "用于发现和连接局域网设备", keywords: ["permission"] },
+      { label: "文件提供服务", desc: "用于向本机粘贴和拖拽文件", keywords: ["permission"] },
+      { label: "麦克风", desc: "将本机麦克风共享给其他设备；仅在使用时采集", keywords: ["permission"] },
+      { label: "系统音频录制", desc: "用于转发音频到其它设备", keywords: ["permission"] },
+    ],
+  },
+  {
     title: "诊断",
     entries: [
       { label: "重新显示欢迎流程", keywords: ["onboarding", "welcome", "replay"] },
@@ -138,14 +161,16 @@ export const SETTINGS_SECTIONS: SettingsSectionMeta[] = [
 
 export function searchSettingsSections(query: string): Set<string> {
   const q = query.trim().toLowerCase();
-  if (!q) return new Set(SETTINGS_SECTIONS.map((s) => s.title));
+  if (!q) return new Set(SETTINGS_SECTIONS.filter((s) => visibleOnThisOs(s.only)).map((s) => s.title));
   const hit = new Set<string>();
   for (const section of SETTINGS_SECTIONS) {
+    if (!visibleOnThisOs(section.only)) continue;
     if (section.title.toLowerCase().includes(q) || tr(section.title).toLowerCase().includes(q)) {
       hit.add(section.title);
       continue;
     }
     for (const entry of section.entries) {
+      if (!visibleOnThisOs(entry.only)) continue;
       const hay = [entry.label, tr(entry.label), entry.desc ?? "", entry.desc ? tr(entry.desc) : "", ...(entry.keywords ?? [])]
         .join(" ")
         .toLowerCase();
@@ -175,6 +200,7 @@ const renameId = signal<string | null>(null);
 const renameDraft = signal("");
 const deleteProfileAsk = signal<{ id: string; name: string } | null>(null);
 const restartMicAsk = signal(false);
+const uninstallAsk = signal(false);
 const screenGainOpen = signal(false);
 const updateNote = signal<string | null>(null);
 
@@ -552,7 +578,7 @@ const sectionNodes: Record<string, ViewRef> = {};
 const flashSection = signal<string | null>(null);
 
 export function revealSettingsSection(title: string) {
-  const go = () => sectionNodes[title]?.reveal({ vertical: "start", animated: useMotionEnabled() });
+  const go = () => (sectionNodes[title] ?? sectionNodes[tr(title)])?.reveal({ vertical: "start", animated: useMotionEnabled() });
   go();
   setTimeout(go, 40);
   setTimeout(go, 180);
@@ -606,7 +632,7 @@ function HighlightText(props: { text: string; query: string; color: string; size
   );
 }
 
-function SmallPill(props: { label: string; icon?: string; trailing?: string; disabled?: boolean; onPress?: () => void; tooltip?: string }) {
+function SmallPill(props: { label: string; icon?: string; trailing?: string; disabled?: boolean; danger?: boolean; onPress?: () => void; tooltip?: string }) {
   const p = palette();
   const hovered = signal(false);
   const pressed = signal(false);
@@ -614,7 +640,9 @@ function SmallPill(props: { label: string; icon?: string; trailing?: string; dis
     <Button
       class="h-8 flex-row items-center justify-center gap-1.5 rounded-full px-3"
       style={{
-        backgroundColor: hovered() && !props.disabled ? p.fillHover : p.fill,
+        backgroundColor: props.danger
+          ? (hovered() && !props.disabled ? p.dangerSoft2 : p.dangerSoft)
+          : (hovered() && !props.disabled ? p.fillHover : p.fill),
         opacity: props.disabled ? 0.5 : 1,
         transform: [{ scale: pressed() ? 0.96 : 1 }],
         ...trEase("background-color, opacity, transform", DUR[1], "out"),
@@ -628,7 +656,7 @@ function SmallPill(props: { label: string; icon?: string; trailing?: string; dis
       onPress={props.onPress}
     >
       {props.icon ? <Image src={props.icon} style={{ width: 15, height: 15 }} /> : null}
-      <Text class="text-[12.5px] font-medium" style={{ color: p.text }}>{props.label}</Text>
+      <Text class="text-[12.5px] font-medium" style={{ color: props.danger ? p.dangerText : p.text }}>{props.label}</Text>
       {props.trailing ? <Image src={props.trailing} style={{ width: 12, height: 12 }} /> : null}
     </Button>
   );
@@ -806,7 +834,7 @@ function formatSize(bytes: number) {
 function Section(props: { title: string; children?: any }) {
   const p = palette();
   return (
-    <View class="gap-2" ref={(node) => { sectionNodes[props.title] = node; }}>
+    <View class="gap-2" ref={(node) => { sectionNodes[props.title] = node; sectionNodes[tr(props.title)] = node; }}>
       <Text class="mb-0.5 ml-1 text-[15px] font-semibold" style={{ color: p.text }}>{props.title}</Text>
       <View
         class="overflow-hidden rounded-[24px] px-5"
@@ -932,7 +960,7 @@ function GainControl(props: {
 }
 
 function KeyCapDropdown(props: {
-  source: "ctrl" | "win" | "alt" | "shift" | "caps";
+  source: "ctrl" | "win" | "alt" | "shift" | "caps" | "control" | "option" | "command";
   label: string;
   mapped: string;
   width: number;
@@ -1086,10 +1114,10 @@ export function SettingsPage(props: { query: string; section?: string; onAbout: 
               onChange={(value) => { void call("set_launch_at_login", { enabled: value }).then(() => refresh()).catch(fail); }}
             />
           ) : null}
-          {matches(q(), "在系统托盘展示", "tray") ? (
+          {matches(q(), isMac ? "在菜单栏展示" : "在系统托盘展示", "tray", "菜单栏") ? (
             <Toggle
-              label={tr("在系统托盘展示")}
-              desc={tr("关掉窗口后，也能从任务栏右侧的托盘图标打开菜单和界面")}
+              label={tr(isMac ? "在菜单栏展示" : "在系统托盘展示")}
+              desc={tr(isMac ? "关掉窗口后，也能从菜单栏的图标打开菜单和界面" : "关掉窗口后，也能从任务栏右侧的托盘图标打开菜单和界面")}
               query={q()}
               checked={local().show_status_icon !== false}
               onChange={(value) => { void savePrefs({ show_status_icon: value }).catch(fail); }}
@@ -1244,6 +1272,11 @@ export function SettingsPage(props: { query: string; section?: string; onAbout: 
           {matches(q(), "关于 Oink", "about", "license") ? (
             <Row label={tr("关于 Oink")} desc={tr("版本、项目主页、开源软件引用")} query={q()}>
               <SmallPill label={tr("查看")} onPress={props.onAbout} />
+            </Row>
+          ) : null}
+          {isMac && matches(q(), "卸载 Oink", "uninstall") ? (
+            <Row label={tr("卸载 Oink")} desc={tr("移除 Oink 及其数据、权限和系统组件")} query={q()}>
+              <SmallPill danger label={tr("卸载 Oink")} onPress={() => uninstallAsk.set(true)} />
             </Row>
           ) : null}
         </Section>
@@ -1459,7 +1492,7 @@ export function SettingsPage(props: { query: string; section?: string; onAbout: 
               }}
             />
           ) : null}
-          {arrangement()?.availability !== "unsupported" && matches(q(), "在系统中禁用隐藏的屏幕") ? (
+          {!isMac && arrangement()?.availability !== "unsupported" && matches(q(), "在系统中禁用隐藏的屏幕") ? (
             <Toggle
               label={tr("在系统中禁用隐藏的屏幕")}
               desc={tr("隐藏屏幕会同时在系统设置中禁用它，每台设备最后一块屏幕不会被禁用")}
@@ -1597,16 +1630,20 @@ export function SettingsPage(props: { query: string; section?: string; onAbout: 
                       maskImage: "linear-gradient(to right, #000 84%, transparent 99%)",
                     }}
                   >
-                    {[
+                    {(isMac ? [
+                      [{ id: "caps" as const, label: "Caps Lock", w: 147 }, { ghost: "A", w: 84 }, { ghost: "S", w: 84 }, { ghost: "D", w: 84 }],
+                      [{ id: "shift" as const, label: "Shift", w: 189 }, { ghost: "Z", w: 84 }, { ghost: "X", w: 84 }],
+                      [{ ghost: "fn", w: 63 }, { id: "control" as const, label: "control", w: 84 }, { id: "option" as const, label: "option", w: 84 }, { id: "command" as const, label: "command", w: 105 }, { ghost: "", w: 189 }],
+                    ] : [
                       [{ id: "caps" as const, label: "Caps Lock", w: 147 }, { ghost: "A", w: 84 }, { ghost: "S", w: 84 }, { ghost: "D", w: 84 }],
                       [{ id: "shift" as const, label: "Shift", w: 189 }, { ghost: "Z", w: 84 }, { ghost: "X", w: 84 }],
                       [{ id: "ctrl" as const, label: "Ctrl", w: 105 }, { id: "win" as const, label: "Win", w: 84 }, { id: "alt" as const, label: "Alt", w: 84 }, { ghost: "", w: 252 }],
-                    ].map((row) => (
+                    ]).map((row) => (
                       <View class="flex-row gap-1.5">
                         {row.map((cap) =>
                           cap.id ? (
                             <KeyCapDropdown
-                              source={cap.id}
+                              source={cap.id as "ctrl" | "win" | "alt" | "shift" | "caps" | "control" | "option" | "command"}
                               label={cap.label}
                               mapped={activeKeyMap()[cap.id] ?? cap.id}
                               width={cap.w}
@@ -1641,9 +1678,9 @@ export function SettingsPage(props: { query: string; section?: string; onAbout: 
               </View>
             </StackRow>
           ) : null}
-          {matches(q(), "指针离开时接管前台") ? <Toggle label={tr("指针离开时接管前台")} desc={tr("指针离开本机时，接管前台应用，避免本机运行读取物理按键的应用时，按键同时在两边生效。若部分应用在指针离开后行为异常，可关闭此开关。")} query={q()} checked={!!keys().take_foreground_on_leave} onChange={(value) => { void saveInput({ take_foreground_on_leave: value }).catch(fail); }} /> : null}
-          {matches(q(), "转发程序注入的输入") ? <Toggle label={tr("转发程序注入的输入")} desc={tr("关闭时，用本机控制其它设备时，本机其它程序注入的输入不转发至被控设备")} query={q()} checked={keys().forward_injected_input !== false} onChange={(value) => { void saveInput({ forward_injected_input: value }).catch(fail); }} /> : null}
-          {matches(q(), "Quicker 兼容模式") ? <Toggle label={tr("Quicker 兼容模式")} desc={tr("使本机被控制时 Quicker 能正常使用")} query={q()} checked={!!keys().quicker_compat} onChange={(value) => { void saveInput({ quicker_compat: value }).catch(fail); }} /> : null}
+          {!isMac && matches(q(), "指针离开时接管前台") ? <Toggle label={tr("指针离开时接管前台")} desc={tr("指针离开本机时，接管前台应用，避免本机运行读取物理按键的应用时，按键同时在两边生效。若部分应用在指针离开后行为异常，可关闭此开关。")} query={q()} checked={!!keys().take_foreground_on_leave} onChange={(value) => { void saveInput({ take_foreground_on_leave: value }).catch(fail); }} /> : null}
+          {!isMac && matches(q(), "转发程序注入的输入") ? <Toggle label={tr("转发程序注入的输入")} desc={tr("关闭时，用本机控制其它设备时，本机其它程序注入的输入不转发至被控设备")} query={q()} checked={keys().forward_injected_input !== false} onChange={(value) => { void saveInput({ forward_injected_input: value }).catch(fail); }} /> : null}
+          {!isMac && matches(q(), "Quicker 兼容模式") ? <Toggle label={tr("Quicker 兼容模式")} desc={tr("使本机被控制时 Quicker 能正常使用")} query={q()} checked={!!keys().quicker_compat} onChange={(value) => { void saveInput({ quicker_compat: value }).catch(fail); }} /> : null}
           {matches(q(), "指针事件频率上限", "hz") ? (
             <Choice
               label={tr("指针事件频率上限")}
@@ -1664,7 +1701,7 @@ export function SettingsPage(props: { query: string; section?: string; onAbout: 
               label={tr("鼠标滚轮反转")}
               desc={tr("在使用本机鼠标时，反转滚轮滚动方向")}
               query={q()}
-              checked={!!transform()?.windows?.reverse_wheel}
+              checked={!!(isMac ? transform()?.macos?.reverse_wheel : transform()?.windows?.reverse_wheel)}
               onChange={(value) => {
                 const current = transform();
                 if (!current) return;
@@ -1673,9 +1710,9 @@ export function SettingsPage(props: { query: string; section?: string; onAbout: 
             />
           ) : null}
           {matches(q(), "按行转发滚轮事件") ? <Toggle label={tr("按行转发滚轮事件")} desc={tr("开启时，被控机一次滚动的行数与本机一致；关闭时，受被控机自身滚动设置影响。如部分应用滚动出现异常，请关闭此开关。")} query={q()} checked={keys().forward_wheel_by_lines !== false} onChange={(value) => { void saveInput({ forward_wheel_by_lines: value }).catch(fail); }} /> : null}
-          {matches(q(), "注入原生触摸板事件") ? <Toggle label={tr("注入原生触摸板事件")} desc={contacts() ? tr("关闭后，手势改用快捷键映射，双指滚动改用鼠标滚轮") : `${tr("关闭后，手势改用快捷键映射，双指滚动改用鼠标滚轮")} · ${tr("原生触摸板注入暂不可用")}`} query={q()} checked={!!keys().touchpad_injection_enabled || !!keys().accept_contacts} disabled={!contacts()} onChange={(value) => { void saveInput({ accept_contacts: value }).catch(fail); }} /> : null}
-          {matches(q(), "注入原生多指手势") ? <Toggle label={tr("注入原生多指手势")} desc={tr("关闭后，缩放和多指手势改用快捷键映射；不影响双指滚动")} query={q()} indent checked={!!keys().native_multifinger} disabled={!contacts() || !(keys().touchpad_injection_enabled || keys().accept_contacts)} onChange={(value) => { void saveInput({ native_multifinger: value }).catch(fail); }} /> : null}
-          {matches(q(), "模拟 Mac 触摸板滚动") ? <Toggle label={tr("模拟 Mac 触摸板滚动")} desc={tr("被 Mac 的触摸板操控时，还原其双指滚动手感")} query={q()} indent checked={!!keys().mac_scroll_feel} disabled={!contacts() || !(keys().touchpad_injection_enabled || keys().accept_contacts)} onChange={(value) => { void saveInput({ mac_scroll_feel: value }).catch(fail); }} /> : null}
+          {!isMac && matches(q(), "注入原生触摸板事件") ? <Toggle label={tr("注入原生触摸板事件")} desc={contacts() ? tr("关闭后，手势改用快捷键映射，双指滚动改用鼠标滚轮") : `${tr("关闭后，手势改用快捷键映射，双指滚动改用鼠标滚轮")} · ${tr("原生触摸板注入暂不可用")}`} query={q()} checked={!!keys().touchpad_injection_enabled || !!keys().accept_contacts} disabled={!contacts()} onChange={(value) => { void saveInput({ accept_contacts: value }).catch(fail); }} /> : null}
+          {!isMac && matches(q(), "注入原生多指手势") ? <Toggle label={tr("注入原生多指手势")} desc={tr("关闭后，缩放和多指手势改用快捷键映射；不影响双指滚动")} query={q()} indent checked={!!keys().native_multifinger} disabled={!contacts() || !(keys().touchpad_injection_enabled || keys().accept_contacts)} onChange={(value) => { void saveInput({ native_multifinger: value }).catch(fail); }} /> : null}
+          {!isMac && matches(q(), "模拟 Mac 触摸板滚动") ? <Toggle label={tr("模拟 Mac 触摸板滚动")} desc={tr("被 Mac 的触摸板操控时，还原其双指滚动手感")} query={q()} indent checked={!!keys().mac_scroll_feel} disabled={!contacts() || !(keys().touchpad_injection_enabled || keys().accept_contacts)} onChange={(value) => { void saveInput({ mac_scroll_feel: value }).catch(fail); }} /> : null}
           {matches(q(), "快速画圈显示指针尾迹") ? <Toggle label={tr("快速画圈显示指针尾迹")} desc={tr("找不到指针时，快速画圈晃动鼠标，指针会拖出尾迹")} query={q()} checked={!!keys().cursor_trail} onChange={(value) => { void saveInput({ cursor_trail: value }).catch(fail); }} /> : null}
         </Section>
       ) : null}
@@ -1723,6 +1760,15 @@ export function SettingsPage(props: { query: string; section?: string; onAbout: 
               </View>
             </Row>
           ) : null}
+          {isMac && matches(q(), "自动移除 .DS_Store", "ds_store") ? (
+            <Toggle
+              label={tr("自动移除 .DS_Store")}
+              desc={tr("在向其它操作系统设备复制或拖拽文件夹时，移除其中的 .DS_Store")}
+              query={q()}
+              checked={clip().remove_ds_store !== false}
+              onChange={(value) => { clipboard.set({ ...clip(), remove_ds_store: value }); void call("set_clipboard_settings", { settings: { remove_ds_store: value } }).then(() => refresh()).catch(fail); }}
+            />
+          ) : null}
         </Section>
       ) : null}
 
@@ -1754,7 +1800,7 @@ export function SettingsPage(props: { query: string; section?: string; onAbout: 
           ) : null}
           {matches(q(), "转发同时保持本机播放") ? <Toggle label={tr("转发同时保持本机播放")} desc={tr("音频发送到其他设备时，本机扬声器/耳机保持播放")} query={q()} checked={!!(sound().keep_local_playback ?? sound().settings?.keep_local_playback)} onChange={(value) => { const cur = sound(); audio.set({ ...cur, keep_local_playback: value, settings: cur.settings ? { ...cur.settings, keep_local_playback: value } : undefined }); void call("set_audio_settings", { settings: { keep_local_playback: value } }).then(() => refresh()).catch(fail); }} /> : null}
           {matches(q(), "回声消除") ? <Toggle label={tr("回声消除")} desc={tr("消除麦克风录制的本机播放的音频")} query={q()} checked={(sound().echo_cancellation ?? sound().settings?.echo_cancellation) !== false} onChange={(value) => { const cur = sound(); audio.set({ ...cur, echo_cancellation: value, settings: cur.settings ? { ...cur.settings, echo_cancellation: value } : undefined }); void call("set_audio_settings", { settings: { echo_cancellation: value } }).then(() => refresh()).catch(fail); }} /> : null}
-          {matches(q(), "虚拟麦克风") ? (
+          {!isMac && matches(q(), "虚拟麦克风") ? (
             <Row
               label={tr("虚拟麦克风")}
               query={q()}
@@ -1905,12 +1951,19 @@ export function SettingsPage(props: { query: string; section?: string; onAbout: 
           {matches(q(), "在右键菜单添加", "paste") ? (
             <Toggle
               label={tr("在右键菜单添加“粘贴为文件”")}
-              desc={tr("复制图片、文本时，可在资源管理器中粘贴为文件")}
+              desc={tr(isMac ? "复制图片、文本时，可在 Finder 中粘贴为文件" : "复制图片、文本时，可在资源管理器中粘贴为文件")}
               query={q()}
               checked={local().paste_as_file !== false}
               onChange={(value) => { void savePrefs({ paste_as_file: value }).catch(fail); }}
             />
           ) : null}
+        </Section>
+      ) : null}
+
+      {isMac && show("权限") ? (
+        <Section title={tr("权限")}>
+          <Text class="mb-2 px-1 text-[12.5px] leading-[1.5]" style={{ color: p.text2 }}>{tr("Oink 需要这些系统权限。没有授权的，对应的共享功能不可用。")}</Text>
+          <PermissionList items={SETTINGS_PERMS} />
         </Section>
       ) : null}
 
@@ -1998,19 +2051,17 @@ export function SettingsPage(props: { query: string; section?: string; onAbout: 
               label={tr("上报崩溃记录和性能数据")}
               query={q()}
               desc={
-                <View class="mt-0.5 flex-row flex-wrap items-center">
-                  <Text class="text-[12.5px] leading-[1.4]" style={{ color: p.text2 }}>
-                    {tr("发生崩溃或卡顿时发送技术信息，帮助改进 Oink；不包含屏幕内容、输入的文字和文件")}
-                    {" "}
-                    <Text
-                      class="text-[12.5px]"
-                      style={{ color: p.infoText, textDecorationLine: "underline" }}
-                      onPress={() => { void Oink.openUrl("https://github.com/oinkvm/oink/blob/main/PRIVACY.md").catch(fail); }}
-                    >
-                      {tr("隐私政策")}
-                    </Text>
+                <Text class="mt-0.5 text-[12.5px] leading-[1.4]" style={{ color: p.text2 }}>
+                  {tr("发生崩溃或卡顿时发送技术信息，帮助改进 Oink；不包含屏幕内容、输入的文字和文件")}
+                  {" "}
+                  <Text
+                    class="text-[12.5px]"
+                    style={{ color: p.infoText, textDecorationLine: "underline" }}
+                    onPress={() => { void Oink.openUrl("https://github.com/oinkvm/oink/blob/main/PRIVACY.md").catch(fail); }}
+                  >
+                    {tr("隐私政策")}
                   </Text>
-                </View>
+                </Text>
               }
             >
               <ThemedSwitch
@@ -2169,6 +2220,20 @@ export function SettingsPage(props: { query: string; section?: string; onAbout: 
           <View class="mt-2 flex-row gap-2.5">
             <PillButton label={tr("稍后")} flex onPress={() => restartMicAsk.set(false)} />
             <PillButton label={tr("知道了")} variant="accent" flex onPress={() => restartMicAsk.set(false)} />
+          </View>
+        </DialogFrame>
+      ) : null}
+
+      {uninstallAsk() ? (
+        <DialogFrame
+          width={440}
+          title={tr("要卸载 Oink 吗？")}
+          subtitle={tr("请从 /Applications 中已安装的 Oink 打开卸载功能。")}
+          onClose={() => uninstallAsk.set(false)}
+        >
+          <View class="mt-2 flex-row gap-2.5">
+            <PillButton label={tr("取消")} flex onPress={() => uninstallAsk.set(false)} />
+            <PillButton label={tr("知道了")} variant="accent" flex onPress={() => uninstallAsk.set(false)} />
           </View>
         </DialogFrame>
       ) : null}

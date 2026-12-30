@@ -138,7 +138,7 @@ fn default_data_dir() -> Result<PathBuf, String> {
     }
 }
 
-pub fn read_build_identity(dir: &Path) -> Option<BuildIdentity> {
+fn read_build_identity_in(dir: &Path) -> Option<BuildIdentity> {
     for name in ["oink-build.json", "installed.json"] {
         let Ok(text) = std::fs::read_to_string(dir.join(name)) else {
             continue;
@@ -158,6 +158,19 @@ pub fn read_build_identity(dir: &Path) -> Option<BuildIdentity> {
             build,
             source: source.to_string(),
         });
+    }
+    None
+}
+
+/// Packaged Mac apps keep `oink-build.json` in `Contents/Resources`, beside `Contents/MacOS`.
+pub fn read_build_identity(dir: &Path) -> Option<BuildIdentity> {
+    if let Some(found) = read_build_identity_in(dir) {
+        return Some(found);
+    }
+    if dir.file_name().and_then(|name| name.to_str()) == Some("MacOS") {
+        if let Some(resources) = dir.parent().map(|contents| contents.join("Resources")) {
+            return read_build_identity_in(&resources);
+        }
     }
     None
 }

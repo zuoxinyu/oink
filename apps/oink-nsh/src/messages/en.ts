@@ -1093,4 +1093,6 @@ export const en = {
   "频道 更新 测试 beta 正式 稳定": "channel update beta stable release",
   '让手机转发音频': 'Request phone audio forwarding',
   '停止手机转发音频': 'Stop phone audio forwarding',
+  "编辑": "Edit",
+  "窗口": "Window",
 };

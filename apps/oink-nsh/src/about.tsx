@@ -3,7 +3,8 @@ import { Button } from "nsh/base";
 import { Oink } from "oink-native";
 import licenses from "../licenses.json";
 import { language, tr } from "./i18n";
-import { aboutDoodleIcon, githubIcon, uiIcon, winAppIcon, wordmarkIcon } from "./icons";
+import { aboutDoodleIcon, githubIcon, macAppIcon, uiIcon, winAppIcon, wordmarkIcon } from "./icons";
+import { isMac } from "./platform";
 import { DUR, enterRise, trColors, trEase } from "./motion";
 import { build, fail, version } from "./state";
 import { palette } from "./theme";
@@ -48,7 +49,7 @@ export function AboutView() {
       }}
     >
       {page() !== "main" ? (
-        <View class="h-10 flex-row items-center gap-1 px-2" style={{ borderBottomWidth: 1, borderBottomColor: p.line }}>
+        <View class={`h-10 flex-row items-center gap-1 ${isMac ? "pl-[78px] pr-2" : "px-2"}`} style={{ borderBottomWidth: 1, borderBottomColor: p.line }}>
           <Button
             class="h-8 w-8 items-center justify-center rounded-lg"
             style={{ backgroundColor: "transparent" }}
@@ -69,7 +70,7 @@ export function AboutView() {
         <View class="relative flex-1 items-center px-6" style={enterRise(8, 0, DUR[3]).style}>
           <Image src={aboutDoodleIcon(p)} style={{ position: "absolute", left: 0, right: 0, bottom: 6, width: "100%", height: 160 }} />
           <Image
-            src={winAppIcon(p.accent)}
+            src={isMac ? macAppIcon(p.accent) : winAppIcon(p.accent)}
             style={{ width: 76, height: 76, filter: "drop-shadow(0 6px 14px rgba(20,22,30,0.22))" }}
           />
           <Image src={wordmarkIcon(p.lockupInk)} style={{ width: 82, height: 30, marginTop: 18 }} />
