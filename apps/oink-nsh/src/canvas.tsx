@@ -162,7 +162,26 @@ export function ArrangementCanvas(props: {
     }
   };
 
-  const list = computed(() => visibleScreens(props.screens, props.cards));
+  const list = computed(
+    () => visibleScreens(props.screens, props.cards),
+    {
+      equals: (a, b) =>
+        a.length === b.length
+        && a.every((s, i) => {
+          const t = b[i]!;
+          return s.key.device === t.key.device
+            && s.key.display === t.key.display
+            && s.origin.x === t.origin.x
+            && s.origin.y === t.origin.y
+            && s.size.w === t.size.w
+            && s.size.h === t.size.h
+            && s.hidden === t.hidden
+            && s.device_disabled === t.device_disabled
+            && s.online === t.online
+            && s.device_name === t.device_name;
+        }),
+    },
+  );
   const activeDrag = () => dragState();
   const preview = () => activeDrag()?.preview;
   // Lock camera bounds during active drag/resize so tiles don't jump underneath the cursor.
@@ -338,6 +357,12 @@ export function ArrangementCanvas(props: {
         updateDrag(event.pagePosition.x, event.pagePosition.y, !!event.modifiers.shift);
       }}
       onMouseUp={finishDrag}
+      onTouchMove={(event) => {
+        if (!dragState()) return;
+        updateDrag(event.pageX, event.pageY, !!event.modifiers.shift);
+      }}
+      onTouchEnd={finishDrag}
+      onTouchCancel={finishDrag}
     >
       <Canvas
         class="absolute inset-0"
@@ -473,7 +498,6 @@ export function ArrangementCanvas(props: {
               props.onSelect(screen.key.device);
               startDrag(screen.key.device, "move", event.pagePosition.x, event.pagePosition.y);
             }}
-            onPressUp={finishDrag}
             onPress={() => {
               if (dragState()) {
                 finishDrag();
@@ -501,7 +525,6 @@ export function ArrangementCanvas(props: {
             const dev = props.selected;
             if (dev) startDrag(dev, "resize", event.pagePosition.x, event.pagePosition.y, corner);
           }}
-          onPressUp={finishDrag}
           onPress={() => {
             if (dragState()) {
               finishDrag();
@@ -533,7 +556,6 @@ function ScreenTile(props: {
   selected: () => string | null;
   activeDrag: () => CanvasDragState | null;
   onPressDown: (event: any) => void;
-  onPressUp: () => void;
   onPress: () => void;
 }) {
   const p = palette();
@@ -612,7 +634,6 @@ function ScreenTile(props: {
           ...(props.activeDrag() ? {} : trEase("border-radius, box-shadow", DUR[3], "out")),
         }}
         onPressDown={props.onPressDown}
-        onPressUp={props.onPressUp}
         onPress={props.onPress}
       >
         <HostContextMenu
@@ -670,7 +691,6 @@ function CornerHandle(props: {
   activeDrag: () => CanvasDragState | null;
   hoverCorner: ReturnType<typeof signal<Corner | null>>;
   onPressDown: (event: any) => void;
-  onPressUp: () => void;
   onPress: () => void;
 }) {
   const p = palette();
@@ -708,7 +728,6 @@ function CornerHandle(props: {
       onMouseEnter={() => props.hoverCorner.set(props.corner)}
       onMouseLeave={() => { if (props.hoverCorner() === props.corner) props.hoverCorner.set(null); }}
       onPressDown={props.onPressDown}
-      onPressUp={props.onPressUp}
       onPress={props.onPress}
     >
       <Image src={cornerArcSvg(props.corner, hot() ? p.accent : p.text3)} style={{ width: 18, height: 18 }} />

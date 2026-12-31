@@ -114,7 +114,28 @@ function makeLayoutMock() {
             case "query_update_status":
               return reply({ phase: "disabled" });
             case "layout_profiles":
-              return reply({ token: "tok-1", active_profile_id: "default", profiles: [{ id: "default", name: "默认" }], devices: [] });
+              return reply({
+                token: "tok-1",
+                active_profile_id: "default",
+                profiles: [{ id: "default", name: "默认" }],
+                devices: [
+                  { device: "dev-local", availability: "ready" },
+                  { device: "dev-remote", availability: "ready" },
+                  { device: "dev-offline", availability: "offline" },
+                ],
+                snapshot: {
+                  placements: [
+                    { device: "dev-local", origin: { x: 0, y: 0 }, scale: 1 / 2560 },
+                    { device: "dev-remote", origin: { x: 1, y: 0 }, scale: 1.5 / 3840 },
+                    { device: "dev-offline", origin: { x: 2, y: 0 }, scale: 1 / 2560 },
+                  ],
+                  disabled: [
+                    { screen: { device: "dev-local", display: "disp-1" }, disabled: false },
+                    { screen: { device: "dev-remote", display: "disp-2" }, disabled: false },
+                    { screen: { device: "dev-offline", display: "disp-off" }, disabled: true },
+                  ],
+                },
+              });
             case "group":
               return reply({ members: [] });
             case "nearby":
@@ -198,14 +219,23 @@ test("clicking a screen tile in layout preview projects on real monitors and lin
   expect(secondEnds.length).toBeGreaterThan(0);
   expect(secondEnds[0]!.params.gesture).toBe(secondStarts[0]!.params.gesture);
 
-  // Drag-and-hold updates projection with moved coordinates, then commits and lingers on drop.
+  // Drag-and-hold updates projection continuously with moved coordinates, and only commits on drop.
   const beforeDrag = mock.calls.length;
-  await app.dragAndHold("2560 × 1600", { x: 40, y: 20 });
+  await app.dragAndHold("2560 × 1600", { x: -120, y: 40 });
   await app.wait(80);
   const dragFrames = mock.calls.slice(beforeDrag).filter((c) => c.method === "preview_layout_projection" && c.params.ended === false);
   expect(dragFrames.length).toBeGreaterThan(0);
+  const commitsBeforeDrop = mock.calls.slice(beforeDrag).filter((c) => c.method === "commit_arrangement");
+  expect(commitsBeforeDrop.length).toBe(0);
+  const lastDragPlacement = (dragFrames.at(-1)!.params.placements as Array<{ device: string; origin: { x: number; y: number } }>).find((p) => p.device === "dev-local")!;
+  expect(lastDragPlacement.origin.x).toBeLessThan(-0.2);
   await app.drop();
   await app.wait(80);
+  const dragCommits = mock.calls.slice(beforeDrag).filter((c) => c.method === "commit_arrangement");
+  expect(dragCommits.length).toBe(1);
+  expect(dragCommits[0]!.params.disabled).toEqual([]);
+  const committedLocal = (dragCommits[0]!.params.placements as Array<{ device: string; origin: { x: number; y: number } }>).find((p) => p.device === "dev-local")!;
+  expect(committedLocal.origin.y).toBeGreaterThan(0.05);
   expect(mock.calls.slice(beforeDrag).some((c) => c.method === "preview_layout_projection" && c.params.ended === true)).toBe(false);
   await app.wait(1350);
   expect(mock.calls.slice(beforeDrag).some((c) => c.method === "preview_layout_projection" && c.params.ended === true)).toBe(true);

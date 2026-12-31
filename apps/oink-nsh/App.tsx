@@ -152,13 +152,16 @@ async function commitPlacements(placements: Array<{ device: string; origin: { x:
       const updated = placements.find((item) => item.device === existing.device);
       return updated ? { ...existing, origin: updated.origin, scale: updated.scale } : existing;
     });
-    await call("commit_arrangement", {
+    const reply = await call<any>("commit_arrangement", {
       request_id: requestId(),
       expected_token: state.token,
       placements: merged,
       native_plan_tokens: [],
-      disabled: state.snapshot?.disabled ?? [],
+      disabled: [],
     });
+    if (reply && typeof reply === "object" && reply.status === "failed") {
+      throw new Error(String(reply.error?.message || reply.error?.code || reply.error?.reason || reply.reason || tr("更新布局失败")));
+    }
     if (before) {
       undoStack.set([...undoStack(), before]);
       redoStack.set([]);
@@ -1305,7 +1308,12 @@ function App() {
                   canUndo={undoStack().length > 0}
                   canRedo={redoStack().length > 0}
                   onLayout={(size) => canvas.set(size)}
-                  onSelect={(id) => { animateLayoutSpring("soft"); selected.set(id); }}
+                  onSelect={(id) => {
+                    if (selected() !== id) {
+                      animateLayoutSpring("soft");
+                      selected.set(id);
+                    }
+                  }}
                   onProjection={handleProjectionEvent}
                   onCommitScreens={(_device, placements) => { animateLayoutSpring("soft"); void commitPlacements(placements); }}
                   onUndo={() => { animateLayoutSpring("soft"); void travel("undo"); }}
