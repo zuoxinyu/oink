@@ -110,11 +110,25 @@ impl std::fmt::Debug for NodeOptions {
 impl NodeOptions {
     /// 本机平台的输入、显示器、剪贴板 backend（`OINK_PASTEBOARD` 可让 macOS 改用具名剪贴板）。
     pub fn platform(net: NetworkConfig) -> anyhow::Result<Self> {
+        Self::platform_with_uiaccess(net, true)
+    }
+
+    /// Windows 本地调试直跑：跳过 UIAccess 校验，直接以当前用户权限启动平台 backend。
+    #[cfg(windows)]
+    pub fn platform_without_service(net: NetworkConfig) -> anyhow::Result<Self> {
+        Self::platform_with_uiaccess(net, false)
+    }
+
+    fn platform_with_uiaccess(net: NetworkConfig, require_uiaccess: bool) -> anyhow::Result<Self> {
+        #[cfg(not(windows))]
+        let _ = require_uiaccess;
         #[cfg(windows)]
-        anyhow::ensure!(
-            oink_winsvc::backend::uiaccess()?,
-            "Windows 后台需要 OinkInput 系统服务提供 UIAccess；请通过已安装的 Oink 打开"
-        );
+        if require_uiaccess {
+            anyhow::ensure!(
+                oink_winsvc::backend::uiaccess()?,
+                "Windows 后台需要 OinkInput 系统服务提供 UIAccess；请通过已安装的 Oink 打开"
+            );
+        }
         let input = oink_input::platform_backend().map_err(|e| anyhow::anyhow!("输入 backend：{e}"))?;
         let display = oink_display::platform_backend().map_err(|e| anyhow::anyhow!("显示器 backend：{e}"))?;
         let displays = display.displays().map_err(|e| anyhow::anyhow!("枚举显示器：{e}"))?;
@@ -164,6 +178,8 @@ pub(crate) struct Inner {
     native_surfaces: bool,
     system_dark: AtomicBool,
     pub(crate) native_services: bool,
+    #[cfg(windows)]
+    pub(crate) windows_service: bool,
     pub(crate) profile: Profile,
     mode_switch_in_callback: bool,
     capture_reports_key_repeat: bool,
@@ -325,6 +341,16 @@ impl Node {
         Self::start_with_services(opts, false).await
     }
 
+    #[cfg(windows)]
+    pub(crate) async fn start_without_service(opts: NodeOptions) -> anyhow::Result<Self> {
+        let node =
+            Self::prepare_profile_with(opts, !cfg!(test), Profile::User, false).context("prepare backend")?;
+        if lock(&node.inner.group_unreadable).is_none() {
+            node.start_sharing().await.context("start backend sharing")?;
+        }
+        Ok(node)
+    }
+
     pub(crate) fn native_services_enabled(&self) -> bool {
         self.inner.native_services
     }
@@ -348,7 +374,18 @@ impl Node {
         Self::prepare_profile(opts, native_services, Profile::User)
     }
 
-    fn prepare_profile(mut opts: NodeOptions, native_services: bool, profile: Profile) -> anyhow::Result<Self> {
+    fn prepare_profile(opts: NodeOptions, native_services: bool, profile: Profile) -> anyhow::Result<Self> {
+        Self::prepare_profile_with(opts, native_services, profile, true)
+    }
+
+    fn prepare_profile_with(
+        mut opts: NodeOptions,
+        native_services: bool,
+        profile: Profile,
+        windows_service: bool,
+    ) -> anyhow::Result<Self> {
+        #[cfg(not(windows))]
+        let _ = windows_service;
         let components = profile.components();
         let data_dir = opts.net.data_dir.clone();
         let mut config = AgentConfig::load_from_with_device_name(&data_dir, opts.net.device_name.clone())
@@ -427,6 +464,8 @@ impl Node {
                 system_dark: AtomicBool::new(false),
                 native_surfaces: native,
                 native_services,
+                #[cfg(windows)]
+                windows_service,
                 profile,
                 mode_switch_in_callback: opts.mode_switch_in_callback,
                 capture_reports_key_repeat: opts.capture_reports_key_repeat,

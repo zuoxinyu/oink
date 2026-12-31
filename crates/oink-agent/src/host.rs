@@ -118,7 +118,26 @@ impl AgentHost {
         Self::start_platform_locked(net, lock, ipc)
     }
 
+    /// Windows 本地调试模式：跳过 OinkInput 系统服务与 UIAccess，在当前进程内直接启动平台后台。
+    #[cfg(windows)]
+    pub fn start_platform_without_service() -> anyhow::Result<Self> {
+        let net = NetworkConfig::default();
+        let lock = instance::acquire(&net.data_dir)?;
+        Self::start_platform_locked_with(net, lock, IpcMode::Required, false)
+    }
+
     pub(crate) fn start_platform_locked(net: NetworkConfig, lock: InstanceLock, ipc: IpcMode) -> anyhow::Result<Self> {
+        Self::start_platform_locked_with(net, lock, ipc, true)
+    }
+
+    fn start_platform_locked_with(
+        net: NetworkConfig,
+        lock: InstanceLock,
+        ipc: IpcMode,
+        windows_service: bool,
+    ) -> anyhow::Result<Self> {
+        #[cfg(not(windows))]
+        let _ = windows_service;
         let rt = runtime()?;
         // Register termination before platform backends install cursor restoration hooks.
         // Those hooks chain the previous handler; registering afterwards would chain a
@@ -129,7 +148,7 @@ impl AgentHost {
             #[cfg(windows)]
             let termination = {
                 let mut termination = termination;
-                if oink_winsvc::client::service_installation()? {
+                if windows_service && oink_winsvc::client::service_installation()? {
                     let (send, receive) = tokio::sync::oneshot::channel();
                     let watch = oink_winsvc::backend::watch_service_stop(move || {
                         let _ = send.send(());
@@ -145,8 +164,22 @@ impl AgentHost {
         // IPC and the first window do not wait for File Provider timeouts.
         #[cfg(target_os = "macos")]
         let provider_startup = crate::file_provider::startup::prepare(&net.data_dir)?;
+        #[cfg(windows)]
+        let opts = if windows_service {
+            NodeOptions::platform(net)?
+        } else {
+            NodeOptions::platform_without_service(net)?
+        };
+        #[cfg(not(windows))]
         let opts = NodeOptions::platform(net)?;
         tracing::info!("platform backends prepared");
+        #[cfg(windows)]
+        let mut host = if windows_service {
+            Self::start_on_runtime(opts, ipc, rt, termination, Node::start)?
+        } else {
+            Self::start_on_runtime(opts, ipc, rt, termination, Node::start_without_service)?
+        };
+        #[cfg(not(windows))]
         let mut host = Self::start_on_runtime(opts, ipc, rt, termination, Node::start)?;
         host._instance = Some(lock);
         #[cfg(target_os = "macos")]

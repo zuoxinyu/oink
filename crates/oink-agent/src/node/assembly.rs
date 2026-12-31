@@ -176,9 +176,9 @@ impl Node {
         // A restarted Windows candidate enters health-only admission before
         // input, clipboard, drag and audio owners can accept any business work.
         #[cfg(windows)]
-        if self.inner.native_services {
-            // Private fake-platform fixtures must not contact the installed
-            // Windows update service or join its candidate health transaction.
+        if self.inner.native_services && self.inner.windows_service {
+            // Private fake-platform fixtures and `--no-service` local runs must not
+            // contact the installed Windows update service or join its candidate health transaction.
             crate::update::startup_gate()?;
         }
         let inject = crate::threads::inject::start_with_trace(

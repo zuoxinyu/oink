@@ -16,7 +16,6 @@ use std::time::Duration;
 use clap::{Parser, Subcommand, ValueEnum};
 use oink_agent::api::{self, Placement, Request};
 use oink_agent::config::AgentConfig;
-#[cfg(not(windows))]
 use oink_agent::host::AgentHost;
 use oink_agent::ipc::Client;
 use oink_display::layout::Layout;
@@ -115,7 +114,12 @@ enum Cmd {
         cmd: windows_service_test::Command,
     },
     /// 前台运行服务进程（组网、键鼠、剪贴板、布局）。Ctrl-C / SIGTERM 退出。
-    Run,
+    Run {
+        /// Windows 本地调试模式：跳过 OinkInput 系统服务，直接以当前用户权限运行（无 UIAccess）。
+        #[cfg(windows)]
+        #[arg(long)]
+        no_service: bool,
+    },
     /// 配置文件。
     Config {
         #[command(subcommand)]
@@ -367,7 +371,7 @@ fn execute() -> anyhow::Result<ExitCode> {
     // return. Finder-launched backends do not retain a useful inherited stderr.
     if replacing {
         oink_agent::logs::init_update();
-    } else if matches!(cli.cmd, Cmd::Run) {
+    } else if matches!(cli.cmd, Cmd::Run { .. }) {
         oink_agent::logs::init_service();
     } else {
         oink_agent::logs::init();
@@ -405,8 +409,19 @@ fn client() -> anyhow::Result<Client> {
 fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     // The host loads local preferences once. A preliminary CLI read would emit
     // the same startup issues twice into the service log.
-    if matches!(cli.cmd, Cmd::Run) {
+    if let Cmd::Run {
+        #[cfg(windows)]
+        no_service,
+    } = cli.cmd
+    {
         // Input-method notifications require the platform main event loop.
+        #[cfg(windows)]
+        if no_service {
+            oink_input::run_with_main_run_loop(run_service_without_windows_service)?;
+        } else {
+            oink_input::run_with_main_run_loop(run_service)?;
+        }
+        #[cfg(not(windows))]
         oink_input::run_with_main_run_loop(run_service)?;
         return Ok(ExitCode::SUCCESS);
     }
@@ -508,7 +523,7 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 .map_err(|e| anyhow::anyhow!("显示器 backend：{e}"))?;
             print(&d)?;
         }
-        Cmd::Run => unreachable!("run handled before reading preferences"),
+        Cmd::Run { .. } => unreachable!("run handled before reading preferences"),
         Cmd::Layout { cmd } => layout_cmd(cmd)?,
         Cmd::Diagnostics { cmd } => {
             let request = match cmd {
@@ -753,12 +768,10 @@ fn hotkeys_cmd(cmd: Option<HotkeysCmd>) -> anyhow::Result<()> {
 }
 
 /// Run until an explicit stop, Ctrl-C, or SIGTERM.
-#[cfg(not(windows))]
-fn run_service() -> anyhow::Result<()> {
-    let host = AgentHost::start_platform()?;
+fn run_in_process(host: AgentHost, label: &str) -> anyhow::Result<()> {
     let info = host.node().link_config()?.local_facts();
     cli_output::stderr(format_args!(
-        "oink-agent 运行中：{}（{}），监听地址 {}。Ctrl-C 退出",
+        "{label}运行中：{}（{}），监听地址 {}。Ctrl-C 退出",
         info.name()?.0,
         host.node().id().short(),
         host.node().links()?.local_addr()
@@ -784,6 +797,19 @@ fn run_service() -> anyhow::Result<()> {
     let output = cli_output::stderr(format_args!("正在退出…"));
     host.shutdown();
     output
+}
+
+#[cfg(not(windows))]
+fn run_service() -> anyhow::Result<()> {
+    run_in_process(AgentHost::start_platform()?, "oink-agent ")
+}
+
+#[cfg(windows)]
+fn run_service_without_windows_service() -> anyhow::Result<()> {
+    run_in_process(
+        AgentHost::start_platform_without_service()?,
+        "oink-agent（无系统服务/无 UIAccess 调试模式）",
+    )
 }
 
 /// Windows CLI owns only the wait/stop request; the SYSTEM service owns backend creation.
