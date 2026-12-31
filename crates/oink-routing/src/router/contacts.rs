@@ -675,9 +675,7 @@ impl PendingGesture {
             match (*last, gesture) {
                 (
                     Gesture::DockSwipe {
-                        axis: a1,
-                        progress: p1,
-                        ..
+                        axis: a1, progress: p1, ..
                     },
                     Gesture::DockSwipe {
                         axis: a2,
@@ -695,10 +693,7 @@ impl PendingGesture {
                     };
                 }
                 (Gesture::Magnify { amount: a1, .. }, Gesture::Magnify { phase, amount: a2 }) => {
-                    *last = Gesture::Magnify {
-                        phase,
-                        amount: a1 + a2,
-                    };
+                    *last = Gesture::Magnify { phase, amount: a1 + a2 };
                 }
                 (Gesture::Rotate { degrees: d1, .. }, Gesture::Rotate { phase, degrees: d2 }) => {
                     *last = Gesture::Rotate {

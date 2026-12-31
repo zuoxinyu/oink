@@ -212,7 +212,15 @@ impl Session {
         self.finish_all(true, time_us, time_us, out);
     }
 
-    fn anchor_pending(&mut self, points: &[Contact], centroid: (f64, f64), span: f64, angle: f64, radius: f64, time_us: u64) {
+    fn anchor_pending(
+        &mut self,
+        points: &[Contact],
+        centroid: (f64, f64),
+        span: f64,
+        angle: f64,
+        radius: f64,
+        time_us: u64,
+    ) {
         self.mode = Mode::Pending;
         self.start_count = points.len();
         self.start_centroid = centroid;
@@ -279,8 +287,7 @@ impl Session {
                 let early = frame.time_us.saturating_sub(self.scroll_started_us) <= SCROLL_PROMOTE_MAX_US
                     && self.scroll_total_px <= SCROLL_PROMOTE_MAX_PX;
                 if early && self.start_span > 100.0 {
-                    let total_travel =
-                        (centroid.0 - self.start_centroid.0).hypot(centroid.1 - self.start_centroid.1);
+                    let total_travel = (centroid.0 - self.start_centroid.0).hypot(centroid.1 - self.start_centroid.1);
                     let pinch_dist = (span - self.start_span).abs();
                     let pinch_ratio = pinch_dist / self.start_span;
                     if pinch_dist >= 220.0 && pinch_ratio >= 0.075 && pinch_dist >= total_travel * 1.15 {
@@ -554,15 +561,7 @@ impl Session {
         self.update_last(points.len(), centroid, span, angle, radius, frame.time_us);
     }
 
-    fn update_last(
-        &mut self,
-        count: usize,
-        centroid: (f64, f64),
-        span: f64,
-        angle: f64,
-        radius: f64,
-        time_us: u64,
-    ) {
+    fn update_last(&mut self, count: usize, centroid: (f64, f64), span: f64, angle: f64, radius: f64, time_us: u64) {
         self.last_count = count;
         self.last_centroid = centroid;
         self.last_span = span;
@@ -981,12 +980,21 @@ mod tests {
         let p3 = [(1, 2600, 3160), (2, 3400, 3160), (3, 4200, 3160)]; // swipe left
         session.apply(&begin(&p0, 0), 0, &mut out);
         session.apply(&moved(&p0, &p1, 0, 8_000), 8_000, &mut out);
-        assert!(out.iter().any(|a| matches!(a, Action::Scroll { phase: ScrollPhase::Began, .. })));
+        assert!(out.iter().any(|a| matches!(
+            a,
+            Action::Scroll {
+                phase: ScrollPhase::Began,
+                ..
+            }
+        )));
         out.clear();
         session.apply(&moved(&p1, &p2, 8_000, 16_000), 16_000, &mut out);
         assert!(matches!(
             out.as_slice(),
-            [Action::Scroll { phase: ScrollPhase::Cancelled, .. }]
+            [Action::Scroll {
+                phase: ScrollPhase::Cancelled,
+                ..
+            }]
         ));
         out.clear();
         session.apply(&moved(&p2, &p3, 16_000, 24_000), 24_000, &mut out);
@@ -1115,7 +1123,11 @@ mod tests {
             prev = next;
             t += 10_000;
         }
-        let wobble = [(1, prev[0].1 + 15, 3000), (2, prev[1].1 + 15, 3000), (3, prev[2].1 + 15, 3000)];
+        let wobble = [
+            (1, prev[0].1 + 15, 3000),
+            (2, prev[1].1 + 15, 3000),
+            (3, prev[2].1 + 15, 3000),
+        ];
         session.apply(&moved(&prev, &wobble, t, t + 8_000), t + 8_000, &mut out);
         t += 8_000;
         out.clear();

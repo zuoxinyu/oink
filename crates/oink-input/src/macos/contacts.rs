@@ -185,8 +185,8 @@ unsafe extern "C" fn observe(
     if !pointer.is_null() {
         // SAFETY: the reader count retains Shared through the complete callback.
         let shared = unsafe { &*pointer };
-        let Some(slot_idx) = (0..shared.trackpad_count)
-            .find(|&i| shared.trackpads[i].raw_device == callback_device as usize)
+        let Some(slot_idx) =
+            (0..shared.trackpad_count).find(|&i| shared.trackpads[i].raw_device == callback_device as usize)
         else {
             CALLBACKS.fetch_sub(1, Ordering::SeqCst);
             return;
@@ -354,9 +354,8 @@ unsafe fn read_service_property(service: u32, key: &str) -> Option<CFRetained<CF
     }
     let cf_key = CFString::from_str(key);
     // SAFETY: read-only IOKit lookup; returned CF object follows the Create rule.
-    let direct = unsafe {
-        IORegistryEntryCreateCFProperty(service, (&*cf_key as *const CFString).cast(), std::ptr::null(), 0)
-    };
+    let direct =
+        unsafe { IORegistryEntryCreateCFProperty(service, (&*cf_key as *const CFString).cast(), std::ptr::null(), 0) };
     if let Some(ptr) = std::ptr::NonNull::new(direct.cast::<CFType>().cast_mut()) {
         // SAFETY: Create-rule owned reference.
         return Some(unsafe { CFRetained::from_raw(ptr) });

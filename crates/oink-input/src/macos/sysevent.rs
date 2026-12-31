@@ -522,7 +522,12 @@ fn post_macos_27_dock_action(action: MacOs27DockAction) -> bool {
         if rc == 0 {
             return true;
         }
-        tracing::debug!(?action, name, rc, "gesture injection: CoreDockSendNotification failed, trying hotkey");
+        tracing::debug!(
+            ?action,
+            name,
+            rc,
+            "gesture injection: CoreDockSendNotification failed, trying hotkey"
+        );
     }
     let (hotkey_id, fallback) = action.symbolic_hotkey();
     post_symbolic_hotkey(hotkey_id, fallback)
@@ -986,7 +991,10 @@ mod tests {
             macos_27_dock_action(&swipe(SwipeAxis::Horizontal, GesturePhase::Ended, -0.6)),
             Some(MacOs27DockAction::SpaceLeft)
         );
-        assert_eq!(macos_27_dock_action(&swipe(SwipeAxis::Horizontal, GesturePhase::Ended, 0.0)), None);
+        assert_eq!(
+            macos_27_dock_action(&swipe(SwipeAxis::Horizontal, GesturePhase::Ended, 0.0)),
+            None
+        );
         assert_eq!(
             macos_27_dock_action(&swipe(SwipeAxis::Horizontal, GesturePhase::Ended, f64::NAN)),
             None

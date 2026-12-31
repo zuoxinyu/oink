@@ -10,6 +10,7 @@ import {
 } from "./icons";
 import { HostContextMenu, menuPopupStyle, ScreenMenuItems } from "./menu";
 import { DUR, enterPop, enterRise, popupAnimProps, trColors, trEase, trSpring } from "./motion";
+import { isMac } from "./platform";
 import { profileName, screenPixels } from "./present";
 import { placementsFromScreens, type Placement, type ProjectionEvent } from "./projection";
 import type { Card, Screen } from "./state";
@@ -447,7 +448,7 @@ export function ArrangementCanvas(props: {
           </View>
           <Text class="text-[11px]" style={{ color: p.text2 }}>{tr("移动")}</Text>
           <Text class="text-[11px]" style={{ color: p.text3 }}>·</Text>
-          <Kbd label="Ctrl" />
+          <Kbd label={isMac ? "⌘" : "Ctrl"} />
           <Text class="text-[11px]" style={{ color: p.text2 }}>{tr("缩放")}</Text>
           <Text class="text-[11px]" style={{ color: p.text3 }}>·</Text>
           <Kbd label="⇧" />

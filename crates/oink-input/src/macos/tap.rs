@@ -2533,10 +2533,7 @@ fn transformed_injected_flags(ev: &CGEvent, mapping: &[(KeyCode, KeyCode)], inje
     let source_up = CGEvent::r#type(Some(ev)) == CGEventType::LeftMouseUp && flags.is_empty();
     let system_hotkey =
         CGEvent::integer_value_field(Some(ev), CGEventField::EventSourceUserData) == MAGIC_SYSTEM_HOTKEY;
-    if source_up
-        || system_hotkey
-        || super::sysevent::read_aux_key(ev).is_some_and(|key| matches!(key.key, 0 | 1 | 7))
-    {
+    if source_up || system_hotkey || super::sysevent::read_aux_key(ev).is_some_and(|key| matches!(key.key, 0 | 1 | 7)) {
         flags
     } else {
         transformed_modifier_flags(flags, mapping, injected)
@@ -4309,9 +4306,7 @@ mod local_source_modes_tests {
     #[test]
     fn system_hotkey_tag_bypasses_modifier_remapping() {
         let ev = CGEvent::new_keyboard_event(None, 124, true).unwrap();
-        let ctrl_fn = CGEventFlags(
-            CGEventFlags::MaskControl.0 | CGEventFlags::MaskSecondaryFn.0 | device_bits::LCTL,
-        );
+        let ctrl_fn = CGEventFlags(CGEventFlags::MaskControl.0 | CGEventFlags::MaskSecondaryFn.0 | device_bits::LCTL);
         CGEvent::set_flags(Some(&ev), ctrl_fn);
         CGEvent::set_integer_value_field(Some(&ev), CGEventField::EventSourceUserData, MAGIC_SYSTEM_HOTKEY);
         assert!(marked_own_event(&ev));

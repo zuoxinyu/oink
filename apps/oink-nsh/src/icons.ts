@@ -58,6 +58,7 @@ export const ICONS = {
   "arrow-right": `<path d="M4 10h12M11.500 5.500L16 10l-4.500 4.500"/>`,
   refresh: `<path d="M16 10a6 6 0 0 1-10.600 3.800M4 10a6 6 0 0 1 10.600-3.800M14.500 3v3.200h-3.200M5.500 17v-3.200h3.200"/>`,
   menu: `<path d="M3.500 6h13M3.500 10h13M3.500 14h13"/>`,
+  sidebar: `<rect x="3" y="4" width="14" height="12" rx="2"/><path d="M8 4v12"/>`,
   close: `<path d="M5.500 5.500l9 9M14.500 5.500l-9 9"/>`,
   "check-circle": `<circle cx="10" cy="10" r="7"/><path d="M6.800 10.300l2.200 2.200 4.200-4.600"/>`,
   "x-circle": `<circle cx="10" cy="10" r="7"/><path d="M7.500 7.500l5 5M12.500 7.500l-5 5"/>`,
@@ -236,6 +237,21 @@ export function wordmarkIcon(color: string) {
     91,
     33,
     "-1 -1 183 67",
+  );
+}
+
+export function macAppIcon(accent: string) {
+  return svg(
+    `<rect x="8" y="8" width="240" height="240" rx="56" fill="#1B1E28"/>
+     <g transform="translate(22.4 22.4) scale(3.3)">
+       <g transform="translate(0 1.5)">
+         <path d="M20.5 32C20.5 46 31 54.5 45 54.5A9.5 9.5 0 1 0 36.3 41.2" fill="none" stroke="${accent}" stroke-width="5.5" stroke-linecap="round"/>
+         <path d="M9 6V39L33.5 29.5Q23.5 15.5 9 6Z" fill="#FFFFFF" stroke="#FFFFFF" stroke-width="5" stroke-linejoin="round"/>
+       </g>
+     </g>`,
+    76,
+    76,
+    "8 8 240 240",
   );
 }
 

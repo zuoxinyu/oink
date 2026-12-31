@@ -36,8 +36,7 @@ fn launch() -> Result<i32, String> {
     let data_dir = oink_foundation::paths::data_dir();
     let remote = oink_agent::remote::RemoteApi::new(data_dir.clone());
     if oink_agent::instance::is_ui_running(&data_dir) == Some(true) {
-        let background =
-            oink_autostart::launched_at_login() || std::env::args().any(|arg| arg == "--background");
+        let background = oink_autostart::launched_at_login() || std::env::args().any(|arg| arg == "--background");
         if !background {
             use oink_agent::api::AgentApi;
             let _ = remote.show_window();

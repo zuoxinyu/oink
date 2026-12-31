@@ -1,6 +1,6 @@
 import { computed, effect, Image, mount, Scroll, signal, Text, View } from "nsh";
 import { Button, Input, Menu, MenuItem, MenuSeparator, Switch, TitleBar, ToastStack, Tooltip } from "nsh/base";
-import { Application, currentWindow, Tray, Window, type WindowRef } from "nsh/desktop";
+import { Application, currentWindow, Menu as AppMenu, Tray, Window, type WindowRef } from "nsh/desktop";
 import { Oink } from "oink-native";
 import kofiIcon from "./kofi.svg";
 import wechatIcon from "./wechat.svg";
@@ -20,12 +20,15 @@ import {
   AddressDialog, AllIpsDialog, BlockListDialog, CreateLayoutDialog, DialogFrame, LeaveDialog, ManualSearch, NearbyRow, PairBody,
   PairDialog, peerName, PillButton, QuitDialog, RefreshButton, RequestsGroup, SearchingDots, SelfInfo, UpgradeDialog,
 } from "./src/pairing";
+import { ONBOARDING_PERMS, onboardingPermsDone, PermissionList } from "./src/permission-ui";
+import { confirmFileProvider, filesAsk } from "./src/permissions";
+import { isMac, titleBarHeight } from "./src/platform";
 import { isMobileOs, microphoneMode } from "./src/present";
 import { LayoutProjectionPreview, type ProjectionEvent } from "./src/projection";
 import { revealSettingsSection, searchSettingsSections, SettingsPage, unlockAsk, UnlockDialog } from "./src/settings";
 import {
   addressDevice, alreadyRunning, blocked, boot, cards, compactLayout, deviceAction, fail, handleAgentEvent, hideSponsor, localIps, motionMode, nearby, network, onboarding,
-  onboardingReplay, overview, pairings, prefs, profiles, refresh, refreshNetwork, requestId, requests, savePrefs, savePresentation,
+  launch, onboardingReplay, overview, pairings, prefs, profiles, refresh, refreshNetwork, requestId, requests, savePrefs, savePresentation,
   screens, setAlreadyRunningListener, setLiveViews, setMicrophoneVolume, setPairingListener, setShowWindowListener, setSpeakerVolume, status, update, upgradeOpen, version, wallpapers, invokeCardAction, type Card,
 } from "./src/state";
 import { ACCENT_SWATCHES, motionScale, palette, switchStyles } from "./src/theme";
@@ -64,7 +67,9 @@ const pairFound = signal<any | null>(null);
 const activePair = signal<any>(null);
 const shownCode = signal("");
 const canvas = signal({ w: 640, h: 420 });
-const welcome = signal<"welcome" | "telemetry" | "connect">("welcome");
+const welcome = signal<"welcome" | "perms" | "telemetry" | "connect">("welcome");
+const launchDraft = signal<boolean | null>(null);
+const skipPerms = signal(false);
 const reportOn = signal(false);
 const leaveId = signal<string | null>(null);
 const undoStack = signal<any[]>([]);
@@ -79,17 +84,20 @@ const createLayout = signal(false);
 const layoutName = signal("");
 const refreshingNearby = signal(false);
 
-const SETTINGS_NAV: Array<{ title: string; icon: (color: string, size?: number) => string }> = [
-  { title: "通用", icon: (c, s = 20) => uiIcon("settings", c, s) },
-  { title: "外观", icon: paletteIcon },
-  { title: "布局", icon: (c, s = 20) => uiIcon("layout", c, s) },
-  { title: "键鼠", icon: keyboardNavIcon },
-  { title: "剪贴板", icon: clipboardNavIcon },
-  { title: "音频", icon: speakerNavIcon },
-  { title: "快捷键", icon: (c, s = 20) => uiIcon("command", c, s) },
-  { title: "工具", icon: (c, s = 20) => uiIcon("settings", c, s) },
-  { title: "诊断", icon: pulseNavIcon },
-];
+function settingsNav(): Array<{ title: string; icon: (color: string, size?: number) => string }> {
+  return [
+    { title: "通用", icon: (c, s = 20) => uiIcon("settings", c, s) },
+    { title: "外观", icon: paletteIcon },
+    { title: "布局", icon: (c, s = 20) => uiIcon("layout", c, s) },
+    { title: "键鼠", icon: keyboardNavIcon },
+    { title: "剪贴板", icon: clipboardNavIcon },
+    { title: "音频", icon: speakerNavIcon },
+    { title: "快捷键", icon: (c, s = 20) => uiIcon("command", c, s) },
+    { title: "工具", icon: (c, s = 20) => uiIcon("settings", c, s) },
+    ...(isMac ? [{ title: "权限", icon: (c: string, s = 20) => uiIcon("lock", c, s) }] : []),
+    { title: "诊断", icon: pulseNavIcon },
+  ];
+}
 
 function paused() {
   return !!cards().find((card) => card.isSelf)?.pause?.paused;
@@ -336,6 +344,24 @@ function searchManualAddress() {
     });
 }
 
+function initialLaunch(status: any): boolean | null {
+  if (!status) return null;
+  if (!status.configured && status.state === "disabled" && !status.problem) return true;
+  return status.state === "enabled" || status.state === "requires_approval";
+}
+
+async function proceedFromPerms() {
+  try {
+    const status = launch() ?? await call<any>("launch_at_login_status");
+    if (status?.state !== "unavailable") {
+      await call("set_launch_at_login", { enabled: launchDraft() ?? initialLaunch(status) ?? true });
+    }
+    welcome.set("telemetry");
+  } catch (error) {
+    fail(error);
+  }
+}
+
 function finishOnboarding() {
   void call("set_onboarding_connect", { active: false }).catch(() => undefined);
   void call("complete_onboarding")
@@ -417,7 +443,7 @@ function Onboarding() {
   const incoming = () => session()?.direction === "incoming" || session()?.direction === "in" || session()?.dir === "in";
 
   return (
-    <View class="absolute bottom-0 left-0 right-0 top-12 z-40" style={{ backgroundColor: p.surface }}>
+    <View class={`absolute bottom-0 left-0 right-0 z-40 ${isMac ? "top-11" : "top-12"}`} style={{ backgroundColor: p.surface }}>
       {welcome() === "welcome" ? (
         <View class="flex-1">
           <View class="flex-1 items-center justify-center gap-[18px] px-8 pt-2">
@@ -478,11 +504,53 @@ function Onboarding() {
             <Button
               class="h-10 min-w-[128px] flex-row items-center justify-center gap-1.5 rounded-full px-5"
               style={{ backgroundColor: p.accentFill }}
-              onPress={() => welcome.set("telemetry")}
+              onPress={() => welcome.set(isMac ? "perms" : "telemetry")}
             >
               <Text class="text-[14px] font-medium" style={{ color: p.dark ? p.onAccent : "#1B1C22" }}>{tr("下一步")}</Text>
               <Image src={uiIcon("arrow-right", p.dark ? p.onAccent : "#1B1C22", 16)} style={{ width: 16, height: 16 }} />
             </Button>
+          </View>
+        </View>
+      ) : null}
+
+      {welcome() === "perms" ? (
+        <View class="flex-1">
+          <View class="flex-1 items-center px-8 pt-8">
+            <View class="w-full max-w-[560px]">
+              <Text class="text-center text-[22px] font-semibold" style={{ color: p.text }}>{tr("授予必要的系统权限")}</Text>
+              <Text class="mt-2 text-center text-[13.5px] leading-[1.6]" style={{ color: p.text2 }}>
+                {tr("Oink 需要依靠系统权限来实现共享功能，缺少权限会影响部分功能可用性。")}
+              </Text>
+              <View class="mt-6">
+                <View class="mb-3 min-h-[56px] flex-row items-center justify-between gap-4 rounded-[16px] px-5 py-3" style={{ backgroundColor: p.card, borderWidth: 1, borderColor: p.line }}>
+                  <View class="min-w-0 flex-1">
+                    <Text class="text-[14px]" style={{ color: p.text }}>{tr("开机自动启动")}</Text>
+                    <Text class="mt-0.5 text-[12.5px]" style={{ color: p.text2 }}>{tr("开机后静默启动 Oink")}</Text>
+                  </View>
+                  <Switch
+                    class="h-[26px] w-[44px]"
+                    trackStyle={switchStyles(p, launchDraft() ?? false, false, motionScale(motionMode())).trackStyle}
+                    thumbStyle={switchStyles(p, launchDraft() ?? false, false, motionScale(motionMode())).thumbStyle}
+                    checked={launchDraft() ?? false}
+                    disabled={launchDraft() === null || launch()?.state === "unavailable"}
+                    onChange={(event) => launchDraft.set(event.checked)}
+                  />
+                </View>
+                <PermissionList items={ONBOARDING_PERMS} compact />
+              </View>
+            </View>
+          </View>
+          <View class="items-center px-8 pb-[22px] pt-4">
+            {onboardingPermsDone() ? (
+              <View class="flex-row items-center gap-1.5">
+                <Image src={uiIcon("check-circle", p.success, 16)} style={{ width: 16, height: 16 }} />
+                <Text class="text-[13px]" style={{ color: p.text2 }}>{tr("已全部授权")}</Text>
+              </View>
+            ) : (
+              <Button class="h-8 items-center justify-center px-2" onPress={() => skipPerms.set(true)}>
+                <Text class="text-[13px]" style={{ color: p.text2 }}>{tr("跳过")}</Text>
+              </Button>
+            )}
           </View>
         </View>
       ) : null}
@@ -500,8 +568,12 @@ function Onboarding() {
                   <View class="min-w-0 flex-1">
                     <Text class="text-[14px]" style={{ color: p.text }}>{tr("上报崩溃记录和性能数据")}</Text>
                     <Text class="mt-0.5 text-[12.5px] leading-[1.4]" style={{ color: p.text2 }}>
-                      {tr("崩溃和性能报告发送至 Sentry（欧盟数据中心），不含您的按键和个人信息，")}
-                      <Text class="text-[12.5px]" style={{ color: p.accentText }}>{tr("查看隐私政策")}</Text>
+                      {tr("崩溃和性能报告发送至 Sentry（欧盟数据中心），不含您的按键和个人信息，{0}", "")}
+                      <Text
+                        class="text-[12.5px]"
+                        style={{ color: p.accentText }}
+                        onPress={() => { void Oink.openUrl("https://github.com/oinkvm/oink/blob/main/PRIVACY.md").catch(fail); }}
+                      >{tr("查看隐私政策")}</Text>
                     </Text>
                   </View>
                   <Switch
@@ -837,6 +909,50 @@ function App() {
   });
 
   effect(() => {
+    if (!isMac) return;
+    language();
+    AppMenu.setApplicationMenu([
+      {
+        label: "Oink",
+        submenu: [
+          { label: tr("关于 Oink"), onSelect: () => { about.set(true); } },
+          { label: tr("打开 Oink 窗口"), onSelect: () => { win.show(); win.focus(); } },
+          { type: "separator" },
+          { role: "hide" },
+          { role: "quit" },
+        ],
+      },
+      {
+        label: tr("编辑"),
+        submenu: [
+          { role: "undo" },
+          { role: "redo" },
+          { type: "separator" },
+          { role: "cut" },
+          { role: "copy" },
+          { role: "paste" },
+          { role: "selectAll" },
+        ],
+      },
+      {
+        label: tr("窗口"),
+        submenu: [
+          { role: "minimize" },
+          { role: "close" },
+        ],
+      },
+    ]);
+  });
+
+  effect(() => {
+    if (!isMac || welcome() !== "perms") return;
+    if (launchDraft() === null) launchDraft.set(initialLaunch(launch()));
+    if (!onboardingPermsDone()) return;
+    const timer = setTimeout(() => { void proceedFromPerms(); }, 900);
+    return () => clearTimeout(timer);
+  });
+
+  effect(() => {
     if (alreadyRunning()) return;
     if (prefs()?.show_status_icon === false) {
       Tray.set(null);
@@ -855,21 +971,29 @@ function App() {
   const leaveCard = computed(() => (leaveId() ? cards().find((item) => item.device === leaveId()) ?? null : null));
 
   return (
-    <View class={`flex-1 ${maximized() ? "" : "p-6"}`}>
+    <View class={`flex-1 ${isMac || maximized() ? "" : "p-6"}`}>
       <View
-        class={`relative flex-1 overflow-hidden ${maximized() ? "" : "rounded-[26px]"}`}
+        class={`relative flex-1 overflow-hidden ${isMac || maximized() ? "" : "rounded-[26px]"}`}
         style={{
           backgroundColor: p.surface,
-          borderWidth: maximized() ? 0 : 1,
+          borderWidth: isMac || maximized() ? 0 : 1,
           borderColor: p.line2,
-          boxShadow: maximized() ? "none" : p.shellShadow,
+          boxShadow: isMac || maximized() ? "none" : p.shellShadow,
           ...trEase("border-radius", DUR[3], "out"),
         }}
       >
-        <TitleBar class="h-12 flex-row items-center" style={{ backgroundColor: p.surface }}>
-          <View class="h-12 flex-1 flex-row items-center pl-3.5">
+        <TitleBar class={`${isMac ? "h-11" : "h-12"} flex-row items-center`} style={{ backgroundColor: p.surface }}>
+          <View class={`${isMac ? "h-11" : "h-12"} flex-1 flex-row items-center ${isMac ? "pl-2 pr-3" : "pl-3.5"}`}>
             {onboarding() ? (
               <View class="flex-1" />
+            ) : isMac ? (
+              <Button
+                class="h-8 w-8 items-center justify-center rounded-lg"
+                accessibilityLabel={navOpen() ? tr("收起导航栏") : tr("展开导航栏")}
+                onPress={toggleNavOpen}
+              >
+                <Image src={uiIcon("sidebar", p.text, 16)} style={{ width: 16, height: 16 }} />
+              </Button>
             ) : nav() !== "devices" ? (
               <View class="flex-row items-center gap-1.5" style={enterSlide(12).style}>
                 <Button class="h-8 w-8 items-center justify-center rounded-lg" accessibilityLabel={tr("返回设备列表")} onPress={() => nav.set("devices")}>
@@ -957,27 +1081,39 @@ function App() {
               </View>
             )}
 
-            <View class="ml-1 h-12 flex-row">
-              <WindowCaptionButton icon={winMinIcon(p.text)} label={tr("最小化")} windowControl="minimize" />
-              <WindowCaptionButton
-                icon={maximized() ? winRestoreIcon(p.text) : winMaxIcon(p.text)}
-                label={maximized() ? tr("向下还原") : tr("最大化")}
-                windowControl="maximize"
-              />
-              <WindowCaptionButton
-                icon={winCloseIcon(p.text)}
-                hoverIcon={winCloseIcon("#FFFFFF")}
-                danger
-                label={tr("关闭")}
-                onPress={() => { projection.close(); win.hide(); }}
-              />
-            </View>
+            {isMac ? null : (
+              <View class="ml-1 h-12 flex-row">
+                <WindowCaptionButton icon={winMinIcon(p.text)} label={tr("最小化")} windowControl="minimize" />
+                <WindowCaptionButton
+                  icon={maximized() ? winRestoreIcon(p.text) : winMaxIcon(p.text)}
+                  label={maximized() ? tr("向下还原") : tr("最大化")}
+                  windowControl="maximize"
+                />
+                <WindowCaptionButton
+                  icon={winCloseIcon(p.text)}
+                  hoverIcon={winCloseIcon("#FFFFFF")}
+                  danger
+                  label={tr("关闭")}
+                  onPress={() => { projection.close(); win.hide(); }}
+                />
+              </View>
+            )}
           </View>
         </TitleBar>
 
         <View class="min-h-0 flex-1 flex-row">
           <View class="flex-col pb-3" style={{ width: navOpen() ? 272 : 60 }}>
             <Scroll class="flex-1 px-2">
+              {isMac && nav() !== "devices" && navOpen() ? (
+                <View class="mb-1 mt-1 h-8 flex-row items-center gap-1.5 px-1">
+                  <Button class="h-8 w-8 items-center justify-center rounded-lg" accessibilityLabel={tr("返回设备列表")} onPress={() => nav.set("devices")}>
+                    <Image src={uiIcon("arrow-left", p.text, 16)} style={{ width: 16, height: 16 }} />
+                  </Button>
+                  <Text class="text-[14px] font-semibold" style={{ color: p.text }}>
+                    {nav() === "add" ? tr("添加设备") : tr("设置")}
+                  </Text>
+                </View>
+              ) : null}
               {requests().length && nav() !== "settings" ? (
                 <RequestsGroup
                   requests={requests()}
@@ -1005,8 +1141,8 @@ function App() {
                   onOpenPermissions={() => {
                     nav.set("settings");
                     navOpen.set(true);
-                    settingsSection.set("通用");
-                    revealSettingsSection("通用");
+                    settingsSection.set(isMac ? "权限" : "通用");
+                    revealSettingsSection(isMac ? "权限" : "通用");
                   }}
                 />
               ) : null}
@@ -1071,7 +1207,7 @@ function App() {
                       </Button>
                     ) : null}
                   </View>
-                  {SETTINGS_NAV.map((item) => {
+                  {settingsNav().map((item) => {
                     const hit = () => matchedNav().has(item.title);
                     const active = () => settingsSection() === item.title && hit();
                     return (
@@ -1150,6 +1286,8 @@ function App() {
                     onboardingReplay.set(true);
                     onboarding.set(true);
                     welcome.set("welcome");
+                    launchDraft.set(null);
+                    skipPerms.set(false);
                   }}
                 />
               </Scroll>
@@ -1275,6 +1413,24 @@ function App() {
         ) : null}
 
         {quitAsk() ? <QuitDialog open onCancel={() => quitAsk.set(false)} onConfirm={() => Application.quit()} /> : null}
+
+        {skipPerms() ? (
+          <DialogFrame width={360} title={tr("跳过剩余授权")} subtitle={tr("未授予权限的功能暂时无法使用，您可随时在 设置 › 权限 中进行授权。")} onClose={() => skipPerms.set(false)}>
+            <View class="flex-row justify-end gap-2">
+              <PillButton label={tr("取消")} onPress={() => skipPerms.set(false)} />
+              <PillButton label={tr("确认")} variant="accent" onPress={() => { skipPerms.set(false); void proceedFromPerms(); }} />
+            </View>
+          </DialogFrame>
+        ) : null}
+
+        {filesAsk() ? (
+          <DialogFrame width={360} title={tr("启用文件提供服务")} subtitle={tr("请在弹出的 Finder 窗口右上角点击“启用”")} onClose={() => filesAsk.set(false)}>
+            <View class="flex-row justify-end gap-2">
+              <PillButton label={tr("取消")} onPress={() => filesAsk.set(false)} />
+              <PillButton label={tr("确定")} variant="accent" onPress={() => { void confirmFileProvider(); }} />
+            </View>
+          </DialogFrame>
+        ) : null}
       </View>
     </View>
   );
@@ -1287,8 +1443,8 @@ mount(() => (
       title="Oink"
       defaultSize={{ width: 1088, height: 728 }}
       minSize={{ width: 868, height: 608 }}
-      titleBar={{ style: "hidden", height: 48, controls: "app" }}
-      transparent
+      titleBar={{ style: "hidden", height: titleBarHeight, controls: isMac ? "system" : "app" }}
+      transparent={!isMac}
       closeOnPress={false}
       shadow
       ref={(w) => { mainWin = w; }}
@@ -1306,6 +1462,7 @@ mount(() => (
       maximizable={false}
       minimizable={false}
       resizable={false}
+      titleBar={isMac ? { style: "hidden", height: 32, controls: "system" } : undefined}
       parent="main"
       defaultPosition="parentCenter"
       shadow

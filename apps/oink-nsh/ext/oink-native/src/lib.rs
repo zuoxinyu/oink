@@ -180,20 +180,28 @@ fn attribution_now(path: &str) -> Result<String, String> {
         return Err("许可路径无效".into());
     }
     let mut roots = Vec::new();
+    let mut push_root = |dir: &Path| {
+        roots.push(dir.to_path_buf());
+        if dir.file_name().and_then(|name| name.to_str()) == Some("MacOS") {
+            if let Some(contents) = dir.parent() {
+                roots.push(contents.join("Resources"));
+            }
+        }
+    };
     if let Some(agent) = AGENT.get().cloned() {
         if let Some(dir) = agent.parent() {
-            roots.push(dir.to_path_buf());
+            push_root(dir);
         }
     } else {
         for agent in agent_candidates() {
             if let Some(dir) = agent.parent() {
-                roots.push(dir.to_path_buf());
+                push_root(dir);
             }
         }
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            roots.push(dir.to_path_buf());
+            push_root(dir);
         }
     }
     for root in roots {
